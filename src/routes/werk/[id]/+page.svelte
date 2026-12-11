@@ -851,7 +851,7 @@
         </thead>
         <tbody>
           {#each visibleCredits as c (c.id)}
-            {@const rowBusy = busyCreditId === c.id}
+            {@const rowBusy = busyCreditId === c.id || refreshing || addingUrl || busyMappingId != null}
             <tr class:main-role={c.isMain}>
               <td class="col-role">
                 {#if renamingCreditId === c.id}
@@ -965,7 +965,7 @@
           </thead>
           <tbody>
             {#each hiddenCredits as c (c.id)}
-              {@const rowBusy = busyCreditId === c.id}
+              {@const rowBusy = busyCreditId === c.id || refreshing || addingUrl || busyMappingId != null}
               <tr class="muted">
                 <td>{c.characterName}</td>
                 <td><a href={`/sprecher/${c.speakerId}`}>{c.speakerName}</a></td>
