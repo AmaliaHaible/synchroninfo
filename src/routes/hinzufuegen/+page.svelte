@@ -457,6 +457,8 @@
         return;
       }
       parsedReleaseDate = rawReleaseDate;
+      // Ohne Jahr: aus dem Datum übernehmen, damit Listen das Jahr zeigen.
+      if (parsedYear == null) parsedYear = Number(rawReleaseDate.slice(0, 4));
     }
 
     const orig = manualOriginalTitle.trim() || null;
@@ -986,7 +988,6 @@
                   class="new-collection-input"
                   aria-label="Name der neuen Kollektion"
                   bind:value={newCollectionName}
-                  onfocus={() => (collectionMode = 'new')}
                   oninput={() => {
                     collectionMode = 'new';
                     newCollectionError = null;

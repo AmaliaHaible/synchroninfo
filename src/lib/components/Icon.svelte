@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  // Rein dekorativ (aria-hidden): der umgebende Button trägt title und aria-label.
   let {
     name,
     title,
