@@ -359,7 +359,7 @@ describe('getWorkView', () => {
       known: false,
       manualCreditId: null
     });
-    expect(row.creditIds.sort()).toEqual(view.credits.map((c) => c.id).sort());
+    expect(row.creditIds.sort((a, b) => a - b)).toEqual(view.credits.map((c) => c.id).sort());
     expect(row.key).toBe(`${row.characterId}:${row.speakerId}:0`);
   });
 
