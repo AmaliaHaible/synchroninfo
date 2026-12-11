@@ -593,3 +593,23 @@ export async function getCharacterTargets(db: Db, characterIds: number[]): Promi
   }
   return out;
 }
+
+/**
+ * Andere Rolle im selben Scope, mit der eine Umbenennung von `characterId` zu `newName` zusammenfallen würde
+ * (gleicher normalisierter Name), sonst null.
+ */
+export async function findRenameTarget(
+  db: Db,
+  characterId: number,
+  newName: string
+): Promise<{ id: number; name: string } | null> {
+  const norm = normName(newName);
+  if (!norm) return null;
+  const rows = await db.select<{ id: number; name: string }>(
+    `SELECT c.id, c.name FROM character c
+     WHERE c.scope = (SELECT scope FROM character WHERE id = ?) AND c.norm_name = ? AND c.id <> ?
+     LIMIT 1`,
+    [characterId, norm, characterId]
+  );
+  return rows[0] ?? null;
+}

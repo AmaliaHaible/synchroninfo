@@ -6,7 +6,13 @@
   import { findAnisearchCandidates } from '$lib/domain/anisearch-match';
   import { importMapping, refreshWork, type ImportResult } from '$lib/domain/importer';
   import type { MatchResult } from '$lib/domain/matching';
-  import { getWorkView, listCollections, type CastRow, type WorkView } from '$lib/domain/queries';
+  import {
+    findRenameTarget,
+    getWorkView,
+    listCollections,
+    type CastRow,
+    type WorkView
+  } from '$lib/domain/queries';
   import {
     addManualCredit,
     addMapping,
@@ -114,7 +120,59 @@
   // Werk löschen
   let confirmDeleteWork = $state(false);
 
-  const visibleRows = $derived(view ? view.rows.filter((r) => !r.hidden) : []);
+  // Besetzung sortieren (Standard = Reihenfolge der Abfrage: Hauptrollen, dann Quellreihenfolge).
+  type CastSort = 'standard' | 'role' | 'speaker';
+  const CAST_SORT_KEY = 'synchroninfo.work.castSort';
+  const SOURCES_COLLAPSED_KEY = 'synchroninfo.work.sourcesCollapsed';
+  function readCastSort(): CastSort {
+    try {
+      const v = localStorage.getItem(CAST_SORT_KEY);
+      if (v === 'standard' || v === 'role' || v === 'speaker') return v;
+    } catch {
+      // localStorage nicht verfügbar
+    }
+    return 'standard';
+  }
+  function readSourcesCollapsed(): boolean {
+    try {
+      return localStorage.getItem(SOURCES_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+  let castSort = $state<CastSort>(readCastSort());
+  let sourcesCollapsed = $state(readSourcesCollapsed());
+  function setCastSort(mode: CastSort) {
+    castSort = mode;
+    try {
+      localStorage.setItem(CAST_SORT_KEY, mode);
+    } catch {
+      // ignorieren
+    }
+  }
+  function toggleSources() {
+    sourcesCollapsed = !sourcesCollapsed;
+    try {
+      localStorage.setItem(SOURCES_COLLAPSED_KEY, sourcesCollapsed ? '1' : '0');
+    } catch {
+      // ignorieren
+    }
+  }
+  const byName = (a: string, b: string) => a.localeCompare(b, 'de', { sensitivity: 'base' });
+  function sortRows(rows: CastRow[]): CastRow[] {
+    if (castSort === 'role') {
+      return [...rows].sort((a, b) => byName(a.characterName, b.characterName) || byName(a.speakerName, b.speakerName));
+    }
+    if (castSort === 'speaker') {
+      return [...rows].sort((a, b) => byName(a.speakerName, b.speakerName) || byName(a.characterName, b.characterName));
+    }
+    return rows;
+  }
+  const roleNames = $derived(
+    view ? [...new Set(view.rows.map((r) => r.characterName))].sort(byName) : []
+  );
+
+  const visibleRows = $derived(view ? sortRows(view.rows.filter((r) => !r.hidden)) : []);
   const hiddenRows = $derived(view ? view.rows.filter((r) => r.hidden) : []);
   const isSeen = $derived(view ? view.work.seen === 1 : false);
   const hasMultipleVersions = $derived(view != null && view.versionCount >= 2);
@@ -536,6 +594,8 @@
     if (view.work.type !== 'film' && view.work.type !== 'serie') return;
     if (view.work.tvdb_id == null) return;
 
+    // Ergebnisse erscheinen im Quellen-Abschnitt – also aufklappen.
+    sourcesCollapsed = false;
     const workKind: 'film' | 'serie' = view.work.type;
     const tvdbKind: 'movie' | 'series' =
       view.work.tvdb_kind ?? (workKind === 'film' ? 'movie' : 'series');
@@ -840,10 +900,14 @@
 
   // ---------- Rolle umbenennen (Inline) ----------
 
+  // Zielrolle, mit der die Umbenennung zusammenfallen würde (zweiter Klick bestätigt).
+  let renameMergeTarget = $state<{ id: number; name: string } | null>(null);
+
   function startRename(row: CastRow) {
     renamingRowKey = row.key;
     renameValue = row.characterName;
     renameError = null;
+    renameMergeTarget = null;
   }
 
   function cancelRename() {
@@ -851,6 +915,7 @@
     renamingRowKey = null;
     renameValue = '';
     renameError = null;
+    renameMergeTarget = null;
   }
 
   async function onSaveRename(event: SubmitEvent, row: CastRow) {
@@ -871,10 +936,21 @@
     actionError = null;
     renameSaving = true;
     try {
+      // Erst prüfen, ob die Umbenennung zwei Rollen zusammenführt; dann einmal bestätigen lassen.
+      if (renameMergeTarget?.name !== trimmed) {
+        const { db } = await getServices();
+        const target = await findRenameTarget(db, row.characterId, trimmed);
+        if (target) {
+          renameMergeTarget = { id: target.id, name: trimmed };
+          renameError = null;
+          return;
+        }
+      }
       await serialize(async () => {
         const { db } = await getServices();
         await renameCharacter(db, row.characterId, trimmed);
       });
+      renameMergeTarget = null;
       renamingRowKey = null;
       renameValue = '';
       await reloadWork(id);
@@ -1163,12 +1239,13 @@
   <!-- Quellen -->
   <section class="section">
     <div class="section-heading">
-      <span>
+      <button type="button" class="collapse-toggle" aria-expanded={!sourcesCollapsed} onclick={toggleSources}>
+        <span class="chevron" class:is-collapsed={sourcesCollapsed} aria-hidden="true">▾</span>
         {view.mappings.length === 1 ? 'Quelle' : 'Quellen'}
         {#if view.mappings.length !== 1}
           <span class="badge num">{view.mappings.length}</span>
         {/if}
-      </span>
+      </button>
       <div class="row section-heading-actions">
         {#if canFindAnisearch}
           <button
@@ -1192,6 +1269,8 @@
         {/if}
       </div>
     </div>
+
+    {#if !sourcesCollapsed}
 
     {#if view.mappings.length === 0}
       <p class="muted">
@@ -1513,14 +1592,35 @@
     {#if newUrlError}
       <div class="error-box" role="alert">{newUrlError}</div>
     {/if}
+    {/if}
   </section>
 
   <!-- Besetzung -->
   <section class="section">
-    <h2 class="section-heading">
-      <span>Besetzung</span>
-      <span class="badge num">{visibleRows.length}</span>
-    </h2>
+    <div class="section-heading">
+      <span>Besetzung <span class="badge num">{visibleRows.length}</span></span>
+      {#if visibleRows.length > 1}
+        <div class="row cast-sort" role="group" aria-label="Besetzung sortieren">
+          <span class="muted small">Sortierung:</span>
+          {#each [['standard', 'Standard'], ['role', 'Rolle'], ['speaker', 'Sprecher']] as [mode, label] (mode)}
+            <button
+              type="button"
+              class="sm"
+              class:primary={castSort === mode}
+              aria-pressed={castSort === mode}
+              onclick={() => setCastSort(mode as CastSort)}
+            >
+              {label}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+    <datalist id="role-names">
+      {#each roleNames as name (name)}
+        <option value={name}></option>
+      {/each}
+    </datalist>
 
     {#if visibleRows.length === 0}
       <p class="muted">Keine sichtbaren Besetzungseinträge vorhanden.</p>
@@ -1554,18 +1654,27 @@
                       type="text"
                       bind:value={renameValue}
                       aria-label="Neuer Rollenname"
+                      list="role-names"
+                      oninput={() => (renameMergeTarget = null)}
                       onkeydown={(e) => {
                         if (e.key === 'Escape') cancelRename();
                       }}
                       disabled={renameSaving}
                     />
                     <button type="submit" class="sm primary" disabled={renameSaving}>
-                      {renameSaving ? '…' : 'Speichern'}
+                      {renameSaving ? '…' : renameMergeTarget ? 'Zusammenführen' : 'Speichern'}
                     </button>
                     <button type="button" class="sm" onclick={cancelRename} disabled={renameSaving}>
                       Abbrechen
                     </button>
                   </form>
+                  {#if renameMergeTarget}
+                    <div class="notice-box small merge-hint" role="status">
+                      Die Rolle „{renameMergeTarget.name}“ gibt es schon{view.collection
+                        ? ' in dieser Kollektion'
+                        : ''}. Mit „Zusammenführen“ werden beide zu einer Rolle.
+                    </div>
+                  {/if}
                   {#if renameError}
                     <div class="inline-error small" role="alert">{renameError}</div>
                   {/if}
@@ -2268,7 +2377,40 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+  }
+
+  .collapse-toggle {
+    all: unset;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font: inherit;
+  }
+
+  .collapse-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .chevron {
+    display: inline-block;
+    transition: transform 0.12s ease;
+  }
+
+  .chevron.is-collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .cast-sort {
+    gap: 0.35rem;
+    align-items: center;
+  }
+
+  .merge-hint {
+    margin-top: 0.3rem;
+    max-width: 32rem;
   }
 
   .source-badge {

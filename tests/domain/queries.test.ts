@@ -8,6 +8,7 @@ import {
   getSpeakerView,
   getWorkView,
   compareRelease,
+  findRenameTarget,
   listCollections,
   listWorks,
   searchAll
@@ -642,5 +643,26 @@ describe('listCollections', () => {
       { id: marvel, name: 'Marvel' },
       { id: starWars, name: 'Star Wars' }
     ]);
+  });
+});
+
+describe('findRenameTarget', () => {
+  it('finds another role with the same normalized name in the same scope only', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Layton');
+    const a = await createWork(db, { type: 'spiel', title: 'A', year: 2009 });
+    const b = await createWork(db, { type: 'spiel', title: 'B', year: 2010 });
+    const other = await createWork(db, { type: 'spiel', title: 'C', year: 2011 });
+    await setWorkCollection(db, a, col);
+    await setWorkCollection(db, b, col);
+    await importCast(db, a, [credit('Hershel Layton', 'Mario Hassert', 1)], null, 'https://www.synchronkartei.de/film/x1');
+    await importCast(db, b, [credit('Professor Layton', 'Mario Hassert', 1)], null, 'https://www.synchronkartei.de/film/x2');
+    await importCast(db, other, [credit('Luke', 'Sprecher Z', 1)], null, 'https://www.synchronkartei.de/film/x3');
+    const view = (await getCollectionView(db, col))!;
+    const hershel = view.characters.find((c) => c.name === 'Hershel Layton')!;
+    const prof = view.characters.find((c) => c.name === 'Professor Layton')!;
+    expect(await findRenameTarget(db, hershel.id, '  professor LAYTON ')).toEqual({ id: prof.id, name: 'Professor Layton' });
+    expect(await findRenameTarget(db, hershel.id, 'Hershel Layton')).toBeNull();
+    expect(await findRenameTarget(db, hershel.id, 'Luke')).toBeNull();
   });
 });
