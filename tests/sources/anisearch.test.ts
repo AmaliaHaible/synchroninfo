@@ -22,7 +22,11 @@ describe('formatAnisearchName', () => {
     ['Kyousuke IKEDA', 'Kyousuke Ikeda'],
     ['Conan O’BRIEN', 'Conan O’Brien'],
     ["Conan O'BRIEN", "Conan O'Brien"],
-    ['Kristina VON WELTZIEN', 'Kristina Von Weltzien'],
+    ['Kristina VON WELTZIEN', 'Kristina von Weltzien'],
+    ['Hans VON DER LIPPE', 'Hans von der Lippe'],
+    ['Martial LE MINOUX', 'Martial le Minoux'],
+    ['Ludovica DE CARO', 'Ludovica de Caro'],
+    ['VAN HELSING', 'Van Helsing'],
     ['Mario HASSERT', 'Mario Hassert']
   ])('%s -> %s', (input, expected) => {
     expect(formatAnisearchName(input)).toBe(expected);
@@ -57,11 +61,10 @@ describe('parseSeiyuuPage (series 12883)', () => {
   });
 
   it('marks Hauptcharakter as main and Nebencharakter as not main', () => {
-    const main = p.credits.slice(0, 3);
-    expect(main.every((c) => c.isMain === true)).toBe(true);
-    const row = p.credits[3];
-    expect(row.isMain).toBe(false);
-    expect(p.credits.some((c) => c.isMain === false)).toBe(true);
+    expect(p.credits.find((c) => c.roleName === 'Katrielle Layton')?.isMain).toBe(true);
+    expect(p.credits.find((c) => c.roleName === 'Ernest Drowrig')?.isMain).toBe(true);
+    expect(p.credits.find((c) => c.roleName === 'Sherl O.C. Kholmes')?.isMain).toBe(true);
+    expect(p.credits.find((c) => c.roleName === 'Simon Wright')?.isMain).toBe(false);
   });
 
   it('uses the German role name, which can differ from the original', () => {
@@ -88,7 +91,7 @@ describe('parseSeiyuuPage (series 12883)', () => {
 
   it('builds plain person URLs without slug and formats all names', () => {
     expect(p.credits.every((c) => /^https:\/\/www\.anisearch\.de\/person\/\d+$/u.test(c.speakerUrl!))).toBe(true);
-    expect(p.credits.every((c) => c.speakerName !== '' && !/\p{Lu}{2,}/u.test(c.speakerName.replace(/\bO\.C\./u, '')))).toBe(true);
+    expect(p.credits.every((c) => c.speakerName !== '' && !/\p{Lu}{2,}/u.test(c.speakerName))).toBe(true);
   });
 
   it('has some image urls set and some null', () => {
@@ -96,11 +99,13 @@ describe('parseSeiyuuPage (series 12883)', () => {
     expect(p.credits.some((c) => c.imageUrl === null)).toBe(true);
   });
 
-  it('only counts German rows', () => {
+  it('only counts German rows and lists each role/speaker pair once', () => {
     const doc = new DOMParser().parseFromString(fx('seiyuu-12883.html'), 'text/html');
     const n = doc.querySelectorAll('table.fseiyuu tbody tr:has(.seiyuuItem.seiyuu_de)').length;
     expect(n).toBeGreaterThan(0);
-    expect(p.credits).toHaveLength(n);
+    expect(p.credits.length).toBeLessThanOrEqual(n);
+    const keys = p.credits.map((c) => `${c.roleName}|${c.speakerName}`.toLowerCase());
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });
 
@@ -173,6 +178,51 @@ describe('parseSeiyuuPage (structure)', () => {
     expect(() => parseSeiyuuPage(page('<h1 id="htitle">Foo</h1><section id="seiyuu1"></section>'))).toThrow(
       PageStructureError
     );
+  });
+
+  it('throws when sections exist but the layout has changed (no table or no rows)', () => {
+    const h = '<h1 id="htitle">Foo</h1>';
+    expect(() => parseSeiyuuPage(page(h + '<section id="seiyuu1"><p>Etwas anderes</p></section>', canon))).toThrow(
+      PageStructureError
+    );
+    expect(() =>
+      parseSeiyuuPage(
+        page(h + '<section id="seiyuu1"><table class="neu"><tbody><tr><td>x</td></tr></tbody></table></section>', canon)
+      )
+    ).toThrow(PageStructureError);
+    expect(() =>
+      parseSeiyuuPage(
+        page(
+          h +
+            '<section id="seiyuu1"><table class="fseiyuu"><tbody><tr><td><div class="item">x</div></td></tr></tbody></table></section>',
+          canon
+        )
+      )
+    ).toThrow(PageStructureError);
+  });
+
+  it('merges duplicate role/speaker pairs (episode rows) into one credit', () => {
+    const row = (role: string, speaker: string, id: number, th = '<th></th>') =>
+      `<tr>${th}<td><div class="seiyuuItem seiyuu_de">${role}<br><a href="person/${id},x-y">${speaker}</a></div></td></tr>`;
+    const table = (rows: string) => `<table class="fseiyuu"><tbody>${rows}</tbody></table>`;
+    const img = '<th><a class="thumb" href="character/1,l"><img src="https://cdn.anisearch.de/l.webp"></a></th>';
+    const html = page(
+      '<h1 id="htitle">Foo</h1>' +
+        `<section id="seiyuu1">${table(row('Linda <span class="f10g">(Ep 1)</span>', 'Vivien FABER', 5))}</section>` +
+        `<section id="seiyuu2">${table(
+          row('Rolle', 'A B', 6) +
+            row('linda <span class="f10g">(Ep 2)</span>', 'Vivien FABER', 5, img) +
+            row('Linda <span class="f10g">(Ep 3)</span>', 'Anderer SPRECHER', 7)
+        )}</section>`,
+      canon
+    );
+    const p = parseSeiyuuPage(html);
+    expect(p.credits.map((c) => [c.roleName, c.speakerName, c.position])).toEqual([
+      ['Linda', 'Vivien Faber', 0],
+      ['Rolle', 'A B', 1],
+      ['Linda', 'Anderer Sprecher', 2]
+    ]);
+    expect(p.credits[0]).toMatchObject({ isMain: true, imageUrl: 'https://cdn.anisearch.de/l.webp' });
   });
 
   it('skips rows whose German role is empty', () => {
@@ -280,6 +330,15 @@ describe('createAnisearch', () => {
     const info = await adapter.fetchWorkInfo('https://www.anisearch.de/anime/5316');
     expect(calls).toEqual(['https://www.anisearch.de/anime/5316/seiyuu']);
     expect(info).toMatchObject({ kind: 'film', anisearchId: '5316' });
+  });
+
+  it('rejects non-numeric ids and foreign urls before fetching', async () => {
+    const { adapter, calls } = mk(() => '');
+    await expect(adapter.related('abc')).rejects.toThrow();
+    await expect(adapter.related('12/../x')).rejects.toThrow();
+    await expect(adapter.fetchWork('https://www.anisearch.de/anime/abc')).rejects.toThrow();
+    await expect(adapter.fetchWorkInfo('https://evil.example/anime/12')).rejects.toThrow();
+    expect(calls).toEqual([]);
   });
 
   it('related fetches /relations', async () => {

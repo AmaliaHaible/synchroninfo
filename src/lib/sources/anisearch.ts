@@ -18,17 +18,24 @@ function capitalize(part: string): string {
   return chars.length === 0 ? '' : chars[0].toUpperCase() + chars.slice(1).join('').toLowerCase();
 }
 
+const PARTICLES = new Set(['von', 'van', 'de', 'der', 'den', 'du', 'zu', 'la', 'le']);
+
 /**
  * aniSearch schreibt Nachnamen in Großbuchstaben („Corinna DORENKAMP“).
  * Wörter, die komplett aus Großbuchstaben bestehen (mind. 2 Buchstaben), werden
  * je Teil kapitalisiert; Trenner `-`, `'`, `’` und `.` bleiben erhalten.
+ * Namenspartikel (von, van, de, …) bleiben außer am Namensanfang klein.
  */
 export function formatAnisearchName(name: string): string {
+  let atStart = true;
   return name
     .split(/(\s+)/u)
     .map((word) => {
+      const isFirst = atStart && word.trim() !== '';
+      if (isFirst) atStart = false;
       const letters = word.match(/\p{L}/gu) ?? [];
       if (letters.length < 2 || word !== word.toUpperCase() || word === word.toLowerCase()) return word;
+      if (!isFirst && PARTICLES.has(word.toLowerCase())) return word.toLowerCase();
       return word
         .split(/([-'’.])/u)
         .map((part) => (/^[-'’.]$/u.test(part) ? part : capitalize(part)))
@@ -97,9 +104,14 @@ export function parseSeiyuuPage(html: string): AnisearchWorkInfo {
   const year = yearMatch ? Number(yearMatch[0]) : null;
 
   const credits: SourceCredit[] = [];
+  const byKey = new Map<string, SourceCredit>();
+  let tables = 0;
+  let items = 0;
   for (const section of sections) {
     const isMain = section.id === 'seiyuu1';
+    tables += section.querySelectorAll('table.fseiyuu').length;
     for (const tr of section.querySelectorAll('table.fseiyuu tbody tr')) {
+      items += tr.querySelectorAll('.seiyuuItem').length;
       const item = tr.querySelector('.seiyuuItem.seiyuu_de');
       if (!item) continue;
       const roleName = roleText(item);
@@ -108,16 +120,33 @@ export function parseSeiyuuPage(html: string): AnisearchWorkInfo {
       for (const a of item.querySelectorAll('a[href^="person/"]')) {
         const speakerName = formatAnisearchName(collapse(a.textContent ?? ''));
         if (!speakerName) continue;
-        credits.push({
+        // Dieselbe Rolle mit demselben Sprecher (z. B. je Episode gelistet) nur einmal.
+        const key = `${roleName.toLowerCase()}\u0000${speakerName.toLowerCase()}`;
+        const existing = byKey.get(key);
+        if (existing) {
+          if (isMain) existing.isMain = true;
+          existing.imageUrl ??= imageUrl;
+          continue;
+        }
+        const credit: SourceCredit = {
           roleName,
           speakerName,
           speakerUrl: personUrl(a.getAttribute('href') ?? ''),
           isMain,
           position: credits.length,
           imageUrl
-        });
+        };
+        byKey.set(key, credit);
+        credits.push(credit);
       }
     }
+  }
+  // Abschnitte ohne erkennbare Sprechertabelle bzw. Sprecherzeilen deuten auf ein geändertes Layout hin.
+  if (sections.length > 0 && tables === 0) {
+    throw new PageStructureError('aniSearch: Sprechertabelle (table.fseiyuu) fehlt');
+  }
+  if (sections.length > 0 && credits.length === 0 && items === 0) {
+    throw new PageStructureError('aniSearch: keine Sprecherzeilen (.seiyuuItem) erkannt');
   }
 
   return {
@@ -160,8 +189,12 @@ export function parseRelations(html: string): AnisearchRelation[] {
 }
 
 export function createAnisearch(fetcher: Fetcher) {
-  const fetchWorkInfo = async (url: string): Promise<AnisearchWorkInfo> =>
-    parseSeiyuuPage(await fetcher.text(`${url.replace(/\/+$/u, '')}/seiyuu`));
+  const fetchWorkInfo = async (url: string): Promise<AnisearchWorkInfo> => {
+    if (!/^https:\/\/www\.anisearch\.de\/anime\/\d+(,[^/?#]*)?\/?$/u.test(url)) {
+      throw new Error(`aniSearch: ungültige Anime-URL: ${url}`);
+    }
+    return parseSeiyuuPage(await fetcher.text(`${url.replace(/\/+$/u, '')}/seiyuu`));
+  };
 
   const adapter: SourceAdapter & {
     related(anisearchId: string): Promise<AnisearchRelation[]>;
@@ -176,6 +209,7 @@ export function createAnisearch(fetcher: Fetcher) {
     fetchWork: fetchWorkInfo,
     fetchWorkInfo,
     async related(anisearchId) {
+      if (!/^\d+$/u.test(anisearchId)) throw new Error(`aniSearch: ungültige Anime-ID: ${anisearchId}`);
       return parseRelations(await fetcher.text(`${BASE}/anime/${anisearchId}/relations`));
     }
   };
