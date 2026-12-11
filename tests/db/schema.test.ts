@@ -23,7 +23,9 @@ describe('schema', () => {
     const rows = await db.select<{ name: string }>("select name from sqlite_master where type='table'");
     const names = rows.map((r) => r.name);
     for (const t of TABLES) expect(names).toContain(t);
-    expect(TABLES).toHaveLength(12);
+    expect(names).toHaveLength(12);
+    const idx = await db.select<{ name: string }>("select name from sqlite_master where type='index' and name = 'speaker_norm'");
+    expect(idx).toHaveLength(1);
   });
 
   it('migrate is idempotent', async () => {
