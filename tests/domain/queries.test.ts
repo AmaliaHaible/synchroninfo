@@ -356,6 +356,25 @@ describe('getCollectionView', () => {
     ]);
   });
 
+  it('collection view flags main roles', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Layton');
+    const w = await createWork(db, { type: 'spiel', title: 'Layton 2009', year: 2009 });
+    await setWorkCollection(db, w, col);
+    await importCast(
+      db,
+      w,
+      [credit('Professor Layton', 'Mario Hassert', 1, true), credit('Inspektor Chelmey', 'Tilo Schmitz', 2, false)],
+      null,
+      'https://www.synchronkartei.de/film/c'
+    );
+    const view = (await getCollectionView(db, col))!;
+    expect(view.characters.map((c) => [c.name, c.isMain])).toEqual([
+      ['Inspektor Chelmey', false],
+      ['Professor Layton', true]
+    ]);
+  });
+
   it('single speaker keeps all works', async () => {
     const db = await createTestDb();
     const s = await scenario(db);

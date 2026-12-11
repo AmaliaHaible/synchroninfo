@@ -328,8 +328,10 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
     [collectionId]
   );
 
-  const characters = await db.select<{ id: number; name: string }>(
-    'SELECT id, name FROM character WHERE scope = ? ORDER BY norm_name, id',
+  const characters = await db.select<{ id: number; name: string; is_main: number }>(
+    `SELECT ch.id, ch.name,
+       EXISTS (SELECT 1 FROM credit c WHERE c.character_id = ch.id AND c.hidden = 0 AND c.is_main = 1) AS is_main
+     FROM character ch WHERE ch.scope = ? ORDER BY ch.norm_name, ch.id`,
     [scope]
   );
   const speakers = await db.select<{ character_id: number; id: number; name: string; known: number }>(
@@ -364,6 +366,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
     characters: characters.map((ch) => ({
       id: ch.id,
       name: ch.name,
+      isMain: Number(ch.is_main) === 1,
       speakers: speakers
         .filter((s) => s.character_id === ch.id)
         .map((s) => ({

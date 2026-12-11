@@ -229,7 +229,7 @@
           <td>
             {#if entry.works.length > 0}
               {#each entry.works as w, i (w.id)}
-                {#if i > 0}, {/if}<a href={`/werk/${w.id}`}>{w.title}</a
+                {#if i > 0}{', '}{/if}<a href={`/werk/${w.id}`}>{w.title}</a
                 >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
               {/each}
             {:else}

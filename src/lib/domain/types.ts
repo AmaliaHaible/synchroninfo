@@ -86,6 +86,8 @@ export interface CollectionView {
   characters: {
     id: number;
     name: string;
+    /** Mindestens ein sichtbarer Credit der Rolle ist als Hauptrolle markiert. */
+    isMain: boolean;
     speakers: { id: number; name: string; known: boolean; works: WorkRef[] }[];
   }[];
 }

@@ -26,8 +26,10 @@
   type CollectionCharacter = CollectionView['characters'][number];
   type CharacterSpeaker = CollectionCharacter['speakers'][number];
   type WorkSort = 'release' | 'title';
+  type RoleSort = 'role' | 'speaker';
 
   const WORK_SORT_STORAGE_KEY = 'synchroninfo.collection.workSort';
+  const ROLE_SORT_STORAGE_KEY = 'synchroninfo.collection.roleSort';
 
   const dateFormatter = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium',
@@ -50,6 +52,28 @@
     } catch {
       // ignorieren
     }
+  }
+
+  function readSavedRoleSort(): RoleSort {
+    try {
+      const raw = localStorage.getItem(ROLE_SORT_STORAGE_KEY);
+      if (raw === 'role' || raw === 'speaker') return raw;
+    } catch {
+      // localStorage nicht verfügbar
+    }
+    return 'role';
+  }
+
+  function saveRoleSort(mode: RoleSort): void {
+    try {
+      localStorage.setItem(ROLE_SORT_STORAGE_KEY, mode);
+    } catch {
+      // ignorieren
+    }
+  }
+
+  function compareName(a: string, b: string): number {
+    return a.localeCompare(b, 'de', { sensitivity: 'base' });
   }
 
   function compareTitle(a: CollectionWork, b: CollectionWork): number {
@@ -118,6 +142,32 @@
   let renameCharSaving = $state(false);
   let renameCharError = $state<string | null>(null);
   let busyKnownKey = $state<string | null>(null);
+  let roleSort = $state<RoleSort>(readSavedRoleSort());
+
+  // Nach Rolle: Hauptrollen zuerst, sonst alphabetisch (Reihenfolge der Abfrage).
+  const sortedCharacters = $derived.by(() => {
+    if (!view) return [];
+    return [...view.characters].sort((a, b) => Number(b.isMain) - Number(a.isMain));
+  });
+
+  // Nach Sprecher: eine Zeile je (Sprecher, Rolle); Rollen ohne Sprecher am Ende.
+  const speakerRows = $derived.by(() => {
+    if (!view) return [];
+    const rows: { ch: CollectionCharacter; sp: CharacterSpeaker | null }[] = [];
+    for (const ch of view.characters) {
+      if (ch.speakers.length === 0) rows.push({ ch, sp: null });
+      for (const sp of ch.speakers) rows.push({ ch, sp });
+    }
+    return rows.sort((a, b) => {
+      if (!a.sp || !b.sp) return a.sp === b.sp ? compareName(a.ch.name, b.ch.name) : a.sp ? -1 : 1;
+      return compareName(a.sp.name, b.sp.name) || a.sp.id - b.sp.id || compareName(a.ch.name, b.ch.name);
+    });
+  });
+
+  function setRoleSort(mode: RoleSort) {
+    roleSort = mode;
+    saveRoleSort(mode);
+  }
 
   const sortedWorks = $derived.by(() => {
     if (!view) return [];
@@ -829,9 +879,34 @@
 
   <!-- Rollen -->
   <section class="section">
-    <h2 class="section-heading">
-      <span>Rollen <span class="badge num">{view.characters.length}</span></span>
-    </h2>
+    <div class="section-heading works-head">
+      <h2 class="section-title">
+        Rollen <span class="badge num">{view.characters.length}</span>
+      </h2>
+      {#if view.characters.length > 0}
+        <div class="sort-toggle" role="group" aria-label="Rollen sortieren">
+          <span class="muted small">Sortierung:</span>
+          <button
+            type="button"
+            class="sm"
+            class:primary={roleSort === 'role'}
+            aria-pressed={roleSort === 'role'}
+            onclick={() => setRoleSort('role')}
+          >
+            Rolle
+          </button>
+          <button
+            type="button"
+            class="sm"
+            class:primary={roleSort === 'speaker'}
+            aria-pressed={roleSort === 'speaker'}
+            onclick={() => setRoleSort('speaker')}
+          >
+            Sprecher
+          </button>
+        </div>
+      {/if}
+    </div>
 
     {#snippet roleCell(ch: CollectionCharacter)}
       {#if renamingCharId === ch.id}
@@ -879,7 +954,12 @@
         {/if}
       {:else}
         <div class="role-cell">
-          <span class="role-name">{ch.name}</span>
+          {#if ch.isMain}
+            <span class="main-mark" title="Hauptrolle" aria-label="Hauptrolle" role="img"
+              ><Icon name="star-filled" size={12} /></span
+            >
+          {/if}
+          <span class="role-name" class:is-main={ch.isMain}>{ch.name}</span>
           <button
             type="button"
             class="icon-btn icon-rename"
@@ -894,8 +974,60 @@
       {/if}
     {/snippet}
 
+    {#snippet speakerCell(ch: CollectionCharacter, sp: CharacterSpeaker)}
+      <div class="speaker-cell">
+        <a href={`/sprecher/${sp.id}`}>{sp.name}</a>
+        <button
+          type="button"
+          class="icon-btn icon-known"
+          class:is-active={sp.known}
+          aria-pressed={sp.known}
+          title={sp.known ? 'Kenne ich – Markierung entfernen' : 'Als „Kenne ich“ markieren'}
+          aria-label={sp.known
+            ? `${sp.name} als ${ch.name}: Kenne ich – Markierung entfernen`
+            : `${sp.name} als ${ch.name} als „Kenne ich“ markieren`}
+          onclick={() => onToggleKnown(ch, sp)}
+          disabled={busyKnownKey != null}
+        >
+          <Icon name={sp.known ? 'star-filled' : 'star'} size={14} />
+        </button>
+      </div>
+    {/snippet}
+
+    {#snippet worksCell(sp: CharacterSpeaker)}
+      {#if sp.works.length === 0}
+        <span class="muted">–</span>
+      {:else}
+        {#each sp.works as w, i (w.id)}
+          {#if i > 0}{', '}{/if}<a href={`/werk/${w.id}`}>{w.title}</a
+          >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
+        {/each}
+      {/if}
+    {/snippet}
+
     {#if view.characters.length === 0}
       <p class="muted">Noch keine Rollen in dieser Kollektion vorhanden.</p>
+    {:else if roleSort === 'speaker'}
+      <table class="roles-table">
+        <thead>
+          <tr>
+            <th>Sprecher</th>
+            <th>Rolle</th>
+            <th>Werke</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each speakerRows as row (`${row.ch.id}:${row.sp?.id ?? 0}`)}
+            <tr>
+              <td class="col-speaker">
+                {#if row.sp}{@render speakerCell(row.ch, row.sp)}{:else}<span class="muted">–</span>{/if}
+              </td>
+              <td class="col-role">{@render roleCell(row.ch)}</td>
+              <td>{#if row.sp}{@render worksCell(row.sp)}{:else}<span class="muted">–</span>{/if}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
     {:else}
       <table class="roles-table">
         <thead>
@@ -906,7 +1038,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each view.characters as ch (ch.id)}
+          {#each sortedCharacters as ch (ch.id)}
             {#if ch.speakers.length === 0}
               <tr>
                 <td class="col-role">{@render roleCell(ch)}</td>
@@ -927,37 +1059,8 @@
                       {@render roleCell(ch)}
                     </td>
                   {/if}
-                  <td class="col-speaker">
-                    <div class="speaker-cell">
-                      <a href={`/sprecher/${sp.id}`}>{sp.name}</a>
-                      <button
-                        type="button"
-                        class="icon-btn icon-known"
-                        class:is-active={sp.known}
-                        aria-pressed={sp.known}
-                        title={sp.known
-                          ? 'Kenne ich – Markierung entfernen'
-                          : 'Als „Kenne ich“ markieren'}
-                        aria-label={sp.known
-                          ? `${sp.name} als ${ch.name}: Kenne ich – Markierung entfernen`
-                          : `${sp.name} als ${ch.name} als „Kenne ich“ markieren`}
-                        onclick={() => onToggleKnown(ch, sp)}
-                        disabled={busyKnownKey != null}
-                      >
-                        <Icon name={sp.known ? 'star-filled' : 'star'} size={14} />
-                      </button>
-                    </div>
-                  </td>
-                  <td>
-                    {#if sp.works.length === 0}
-                      <span class="muted">–</span>
-                    {:else}
-                      {#each sp.works as w, i (w.id)}
-                        {#if i > 0}, {/if}<a href={`/werk/${w.id}`}>{w.title}</a
-                        >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
-                      {/each}
-                    {/if}
-                  </td>
+                  <td class="col-speaker">{@render speakerCell(ch, sp)}</td>
+                  <td>{@render worksCell(sp)}</td>
                 </tr>
               {/each}
             {/if}
@@ -1121,6 +1224,15 @@
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
+  }
+
+  .main-mark {
+    display: inline-flex;
+    color: var(--accent);
+  }
+
+  .role-name.is-main {
+    font-weight: 600;
   }
 
   .roles-table tr.char-multi-start td.col-role {

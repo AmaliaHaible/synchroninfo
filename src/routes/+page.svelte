@@ -274,7 +274,7 @@
                 <td>
                   {#if speakers.length > 0}
                     {#each speakers as sp, i (sp.id)}
-                      {#if i > 0}, {/if}<a href={`/sprecher/${sp.id}`}>{sp.name}</a>
+                      {#if i > 0}{', '}{/if}<a href={`/sprecher/${sp.id}`}>{sp.name}</a>
                     {/each}
                   {:else}
                     <span class="muted">–</span>
