@@ -42,6 +42,7 @@
 
   // Lokale Kollektionen (für Vorauswahl und manuelles Anlegen)
   let localCollections = $state<{ id: number; name: string }[]>([]);
+  let collectionsError = $state<string | null>(null);
 
   // Hinzufügen-Dialog (prepareAdd -> commitAdd)
   let preparingHit = $state<MetaHit | null>(null);
@@ -120,6 +121,7 @@
         const cols = await listCollections(db);
         if (!cancelled) {
           localCollections = cols;
+          collectionsError = null;
           if (
             preselectedCollectionId != null &&
             cols.some((c) => c.id === preselectedCollectionId) &&
@@ -128,8 +130,10 @@
             manualCollectionId = String(preselectedCollectionId);
           }
         }
-      } catch {
-        // Nicht kritisch für den Einstieg; Fehler tauchen bei Aktionen ggf. explizit auf.
+      } catch (e) {
+        if (!cancelled) {
+          collectionsError = errorMessage(e);
+        }
       }
     })();
     return () => {
@@ -212,6 +216,7 @@
 
   let prepareSeq = 0;
   async function selectHit(hit: MetaHit) {
+    if (committing) return;
     const seq = ++prepareSeq;
     preparingHit = hit;
     preparing = true;
@@ -224,7 +229,6 @@
     collectionMode = 'none';
     selectedExistingCollectionId = '';
     selectedTvdbListId = '';
-    committing = false;
     commitError = null;
     existingWorkId = null;
 
@@ -237,6 +241,7 @@
       if (seq !== prepareSeq) return;
 
       localCollections = cols;
+      collectionsError = null;
       plan = loadedPlan;
 
       const picked: string[] = [];
@@ -319,6 +324,16 @@
     const parsed = parseSynchronkarteiUrl(raw);
     if (!parsed.ok) {
       directUrlError = parsed.error;
+      return false;
+    }
+
+    if (!plan) return false;
+    const expectedKind: 'film' | 'serie' = plan.hit.kind === 'movie' ? 'film' : 'serie';
+    if (parsed.kind !== expectedKind) {
+      directUrlError =
+        expectedKind === 'film'
+          ? 'Diese Synchronkartei-URL gehört zu einer Serie, das ausgewählte Werk ist aber ein Film.'
+          : 'Diese Synchronkartei-URL gehört zu einem Film, das ausgewählte Werk ist aber eine Serie.';
       return false;
     }
 
@@ -478,6 +493,12 @@
   <div class="notice-box">
     Kollektion vorausgewählt:
     <a href={`/kollektion/${preselectedCollection.id}`}>{preselectedCollection.name}</a>
+  </div>
+{/if}
+
+{#if collectionsError}
+  <div class="error-box" role="alert">
+    <strong>Fehler beim Laden der Kollektionen:</strong> {collectionsError}
   </div>
 {/if}
 
@@ -651,6 +672,7 @@
                 class:primary={highlighted}
                 class="sm"
                 onclick={() => selectHit(hit)}
+                disabled={committing}
               >
                 Auswählen
               </button>

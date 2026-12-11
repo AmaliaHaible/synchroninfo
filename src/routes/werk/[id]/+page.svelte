@@ -49,6 +49,7 @@
   let addingUrl = $state(false);
   let busyMappingId = $state<number | null>(null);
   let busyMyVersion = $state(false);
+  let myVersionRev = $state(0);
   let busyCreditId = $state<number | null>(null);
   let deletingWork = $state(false);
 
@@ -289,7 +290,7 @@
 
   async function onAddUrl(event: SubmitEvent) {
     event.preventDefault();
-    if (workId == null || addingUrl) return;
+    if (workId == null || !view || addingUrl) return;
     const id = workId;
     newUrlError = null;
     actionError = null;
@@ -301,7 +302,12 @@
       return;
     }
 
-    if (view?.mappings.some((m) => m.url === parsed.url)) {
+    if (parsed.kind !== view.work.type) {
+      newUrlError = `Diese Synchronkartei-URL ist für ${parsed.kind === 'film' ? 'einen Film' : 'eine Serie'}, das Werk hat aber den Typ „${workKindLabel(view.work.type)}“.`;
+      return;
+    }
+
+    if (view.mappings.some((m) => m.url === parsed.url)) {
       newUrlError = 'Diese URL ist bereits zugeordnet.';
       return;
     }
@@ -362,6 +368,10 @@
       await reloadWork(id);
     } catch (e) {
       actionError = errorMessage(e);
+      if (view) {
+        view = { ...view, work: { ...view.work } };
+      }
+      myVersionRev++;
     } finally {
       busyMyVersion = false;
     }
@@ -752,13 +762,15 @@
               <td class="muted small num">{formatDateTime(m.lastFetchedAt)}</td>
               <td class="col-my-version">
                 <label class="version-radio">
-                  <input
-                    type="radio"
-                    name="my-version"
-                    checked={isMyVersion}
-                    onchange={() => onSetMyVersion(m.id)}
-                    disabled={busyMyVersion}
-                  />
+                  {#key myVersionRev}
+                    <input
+                      type="radio"
+                      name="my-version"
+                      checked={isMyVersion}
+                      onchange={() => onSetMyVersion(m.id)}
+                      disabled={busyMyVersion}
+                    />
+                  {/key}
                   <span>{isMyVersion ? 'Gewählt' : 'Wählen'}</span>
                 </label>
               </td>
