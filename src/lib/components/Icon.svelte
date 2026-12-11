@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export type IconName = 'star' | 'star-filled' | 'pencil' | 'eye' | 'eye-off';
+  export type IconName = 'star' | 'star-filled' | 'pencil' | 'eye' | 'eye-off' | 'note';
 </script>
 
 <script lang="ts">
@@ -90,6 +90,25 @@
       d="M2 2l12 12"
       stroke="currentColor"
       stroke-width="1.4"
+      stroke-linecap="round"
+    />
+  {:else if name === 'note'}
+    <path
+      d="M3 2.5h10a.5.5 0 0 1 .5.5v7.5L10.5 13.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5Z"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M10.5 13.5v-3h3"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M5 6h6M5 8.8h4"
+      stroke="currentColor"
+      stroke-width="1.3"
       stroke-linecap="round"
     />
   {/if}

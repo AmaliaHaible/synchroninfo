@@ -10,6 +10,7 @@
     findRenameTarget,
     getWorkView,
     listCollections,
+    listMergedNames,
     searchAll,
     type CastRow,
     type SearchHit,
@@ -23,10 +24,12 @@
     deleteManualCredit,
     deleteWork,
     removeMapping,
+    removeRenameRule,
     renameCharacter,
     setKnown,
     setMyVersion,
     setReleaseDate,
+    setRoleNote,
     setRowHidden,
     setRowMain,
     setRowSpeaker,
@@ -108,11 +111,24 @@
   let anisearchUrlAdding = $state(false);
   let anisearchSeq = 0;
 
-  // Rolle umbenennen (Inline)
+  // Rolle umbenennen & Zusammenführungen aufheben (Inline)
   let renamingRowKey = $state<string | null>(null);
   let renameValue = $state('');
   let renameSaving = $state(false);
   let renameError = $state<string | null>(null);
+  // Zielrolle, mit der die Umbenennung zusammenfallen würde (zweiter Klick bestätigt).
+  let renameMergeTarget = $state<{ id: number; name: string } | null>(null);
+  let mergedNames = $state<{ ruleId: number; fromName: string }[]>([]);
+  let mergedNamesError = $state<string | null>(null);
+  let confirmUnmergeRule = $state<{ ruleId: number; fromName: string } | null>(null);
+  let unmergingRuleId = $state<number | null>(null);
+  let mergedNamesSeq = 0;
+
+  // Zeitraum-Notiz (Inline)
+  let editingNoteRowKey = $state<string | null>(null);
+  let noteInput = $state('');
+  let noteSaving = $state(false);
+  let noteError = $state<string | null>(null);
 
   // Sprecher korrigieren (Inline)
   let correctingRowKey = $state<string | null>(null);
@@ -255,6 +271,7 @@
     const id = workId;
     anisearchSeq += 1;
     speakerSearchSeq += 1;
+    mergedNamesSeq += 1;
     loadError = null;
     actionError = null;
     statusMessage = null;
@@ -268,6 +285,13 @@
     renamingRowKey = null;
     renameValue = '';
     renameError = null;
+    renameMergeTarget = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+    editingNoteRowKey = null;
+    noteInput = '';
+    noteError = null;
     correctingRowKey = null;
     speakerQuery = '';
     speakerHits = [];
@@ -903,6 +927,12 @@
     }
   }
 
+  /** Details ohne Fassungs-Label, falls die Fassungsspalte dieses bereits zeigt. */
+  function rowDetails(row: CastRow): string[] {
+    if (!hasMultipleVersions || row.versionLabels.length === 0) return row.details;
+    return row.details.filter((d) => !row.versionLabels.includes(d));
+  }
+
   async function onHideRow(row: CastRow) {
     if (workId == null || busyRowKey != null) return;
     const id = workId;
@@ -914,8 +944,10 @@
         await setRowHidden(db, row.creditIds, true);
       });
       if (renamingRowKey === row.key) {
-        renamingRowKey = null;
-        renameError = null;
+        resetRenameEditor();
+      }
+      if (editingNoteRowKey === row.key) {
+        resetNoteEditor();
       }
       if (correctingRowKey === row.key) {
         resetSpeakerEditor();
@@ -958,8 +990,10 @@
         await deleteManualCredit(db, manualId);
       });
       if (renamingRowKey === row.key) {
-        renamingRowKey = null;
-        renameError = null;
+        resetRenameEditor();
+      }
+      if (editingNoteRowKey === row.key) {
+        resetNoteEditor();
       }
       if (correctingRowKey === row.key) {
         resetSpeakerEditor();
@@ -972,32 +1006,59 @@
     }
   }
 
-  // ---------- Rolle umbenennen (Inline) ----------
+  // ---------- Rolle umbenennen & Zusammenführungen aufheben (Inline) ----------
 
-  // Zielrolle, mit der die Umbenennung zusammenfallen würde (zweiter Klick bestätigt).
-  let renameMergeTarget = $state<{ id: number; name: string } | null>(null);
-
-  function startRename(row: CastRow) {
-    if (correctingRowKey != null && !speakerSaving) {
-      resetSpeakerEditor();
-    }
-    renamingRowKey = row.key;
-    renameValue = row.characterName;
-    renameError = null;
-    renameMergeTarget = null;
-  }
-
-  function cancelRename() {
-    if (renameSaving) return;
+  function resetRenameEditor() {
+    mergedNamesSeq += 1;
     renamingRowKey = null;
     renameValue = '';
     renameError = null;
     renameMergeTarget = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+  }
+
+  function startRename(row: CastRow) {
+    if (renameSaving || unmergingRuleId != null || busyRowKey != null || workBusy) return;
+    if (correctingRowKey != null && !speakerSaving) {
+      resetSpeakerEditor();
+    }
+    if (editingNoteRowKey != null && !noteSaving) {
+      resetNoteEditor();
+    }
+    const seq = ++mergedNamesSeq;
+    renamingRowKey = row.key;
+    renameValue = row.characterName;
+    renameError = null;
+    renameMergeTarget = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+
+    (async () => {
+      try {
+        const { db } = await getServices();
+        const list = await listMergedNames(db, row.characterId);
+        if (seq === mergedNamesSeq) {
+          mergedNames = list;
+        }
+      } catch (e) {
+        if (seq === mergedNamesSeq) {
+          mergedNamesError = errorMessage(e);
+        }
+      }
+    })();
+  }
+
+  function cancelRename() {
+    if (renameSaving || unmergingRuleId != null) return;
+    resetRenameEditor();
   }
 
   async function onSaveRename(event: SubmitEvent, row: CastRow) {
     event.preventDefault();
-    if (workId == null || renameSaving) return;
+    if (workId == null || renameSaving || unmergingRuleId != null || busyRowKey != null || workBusy) return;
     const id = workId;
     const trimmed = renameValue.trim();
     if (!trimmed) {
@@ -1027,15 +1088,103 @@
         const { db } = await getServices();
         await renameCharacter(db, row.characterId, trimmed);
       });
-      renameMergeTarget = null;
-      renamingRowKey = null;
-      renameValue = '';
       await reloadWork(id);
+      resetRenameEditor();
     } catch (e) {
       renameError = errorMessage(e);
     } finally {
       renameSaving = false;
     }
+  }
+
+  async function onRemoveRenameRule(row: CastRow, item: { ruleId: number; fromName: string }) {
+    if (workId == null || unmergingRuleId != null || renameSaving || busyRowKey != null || workBusy) return;
+    const id = workId;
+    renameError = null;
+    actionError = null;
+    unmergingRuleId = item.ruleId;
+    busyRowKey = row.key;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await removeRenameRule(db, item.ruleId);
+      });
+      await reloadWork(id);
+      resetRenameEditor();
+    } catch (e) {
+      renameError = errorMessage(e);
+    } finally {
+      unmergingRuleId = null;
+      busyRowKey = null;
+    }
+  }
+
+  // ---------- Zeitraum-Notiz (Inline) ----------
+
+  function resetNoteEditor() {
+    editingNoteRowKey = null;
+    noteInput = '';
+    noteError = null;
+  }
+
+  function startEditNote(row: CastRow) {
+    if (noteSaving || busyRowKey != null || workBusy) return;
+    if (editingNoteRowKey === row.key) {
+      cancelNoteEdit();
+      return;
+    }
+    if (renamingRowKey != null && !renameSaving && unmergingRuleId == null) {
+      cancelRename();
+    }
+    if (correctingRowKey != null && !speakerSaving) {
+      resetSpeakerEditor();
+    }
+    editingNoteRowKey = row.key;
+    noteInput = row.note ?? '';
+    noteError = null;
+  }
+
+  function cancelNoteEdit() {
+    if (noteSaving) return;
+    resetNoteEditor();
+  }
+
+  async function saveNote(row: CastRow, rawValue: string | null) {
+    if (workId == null || noteSaving || busyRowKey != null || workBusy) return;
+    const trimmed = rawValue?.trim() ?? '';
+    const nextNote = trimmed === '' ? null : trimmed;
+    if (nextNote === row.note) {
+      cancelNoteEdit();
+      return;
+    }
+
+    const id = workId;
+    noteError = null;
+    actionError = null;
+    noteSaving = true;
+    busyRowKey = row.key;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await setRoleNote(db, id, row.characterId, row.speakerId, nextNote);
+      });
+      await reloadWork(id);
+      resetNoteEditor();
+    } catch (e) {
+      noteError = errorMessage(e);
+    } finally {
+      noteSaving = false;
+      busyRowKey = null;
+    }
+  }
+
+  async function onSaveNote(event: SubmitEvent, row: CastRow) {
+    event.preventDefault();
+    await saveNote(row, noteInput);
+  }
+
+  async function onClearNote(row: CastRow) {
+    await saveNote(row, null);
   }
 
   // ---------- Sprecher korrigieren (Inline) ----------
@@ -1057,8 +1206,11 @@
 
   function startCorrectSpeaker(row: CastRow) {
     if (speakerSaving || busyRowKey != null || workBusy) return;
-    if (renamingRowKey != null && !renameSaving) {
+    if (renamingRowKey != null && !renameSaving && unmergingRuleId == null) {
       cancelRename();
+    }
+    if (editingNoteRowKey != null && !noteSaving) {
+      resetNoteEditor();
     }
     speakerSearchSeq += 1;
     correctingRowKey = row.key;
@@ -1840,6 +1992,7 @@
               busyMappingId != null ||
               anisearchImporting ||
               anisearchUrlAdding}
+            {@const details = rowDetails(row)}
             <tr class:main-role={row.isMain}>
               <td class="col-role">
                 {#if renamingRowKey === row.key}
@@ -1853,12 +2006,21 @@
                       onkeydown={(e) => {
                         if (e.key === 'Escape') cancelRename();
                       }}
-                      disabled={renameSaving}
+                      disabled={renameSaving || unmergingRuleId != null}
                     />
-                    <button type="submit" class="sm primary" disabled={renameSaving}>
+                    <button
+                      type="submit"
+                      class="sm primary"
+                      disabled={renameSaving || unmergingRuleId != null || rowBusy}
+                    >
                       {renameSaving ? '…' : renameMergeTarget ? 'Zusammenführen' : 'Speichern'}
                     </button>
-                    <button type="button" class="sm" onclick={cancelRename} disabled={renameSaving}>
+                    <button
+                      type="button"
+                      class="sm"
+                      onclick={cancelRename}
+                      disabled={renameSaving || unmergingRuleId != null}
+                    >
                       Abbrechen
                     </button>
                   </form>
@@ -1871,6 +2033,63 @@
                   {/if}
                   {#if renameError}
                     <div class="inline-error small" role="alert">{renameError}</div>
+                  {/if}
+                  {#if mergedNamesError}
+                    <div class="inline-error small" role="alert">
+                      Zusammenführungen konnten nicht geladen werden: {mergedNamesError}
+                    </div>
+                  {:else if mergedNames.length > 0}
+                    <div class="merged-section small">
+                      <div class="merged-heading muted">Zusammenführung aufheben:</div>
+                      <ul class="merged-list">
+                        {#each mergedNames as item (item.ruleId)}
+                          <li class="merged-item">
+                            <div class="merged-item-row">
+                              <span class="merged-name">„{item.fromName}“</span>
+                              {#if confirmUnmergeRule?.ruleId !== item.ruleId}
+                                <button
+                                  type="button"
+                                  class="sm"
+                                  onclick={() => {
+                                    confirmUnmergeRule = item;
+                                    renameError = null;
+                                  }}
+                                  disabled={unmergingRuleId != null || renameSaving || rowBusy}
+                                >
+                                  trennen
+                                </button>
+                              {/if}
+                            </div>
+                            {#if confirmUnmergeRule?.ruleId === item.ruleId}
+                              <div class="notice-box merged-confirm" role="alert">
+                                <p>
+                                  „{item.fromName}“ wieder als eigene Rolle trennen? „Kenne ich“ bleibt bei der Rolle
+                                  „{row.characterName}“, die ihren Namen behält.
+                                </p>
+                                <div class="row">
+                                  <button
+                                    type="button"
+                                    class="sm danger"
+                                    onclick={() => onRemoveRenameRule(row, item)}
+                                    disabled={unmergingRuleId != null || renameSaving || rowBusy}
+                                  >
+                                    {unmergingRuleId === item.ruleId ? 'Trenne …' : 'Wirklich trennen'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="sm"
+                                    onclick={() => (confirmUnmergeRule = null)}
+                                    disabled={unmergingRuleId != null}
+                                  >
+                                    Abbrechen
+                                  </button>
+                                </div>
+                              </div>
+                            {/if}
+                          </li>
+                        {/each}
+                      </ul>
+                    </div>
                   {/if}
                 {:else}
                   <div class="role-cell">
@@ -1895,7 +2114,7 @@
                       title="Rolle umbenennen"
                       aria-label={`Rolle „${row.characterName}“ umbenennen`}
                       onclick={() => startRename(row)}
-                      disabled={rowBusy || renameSaving}
+                      disabled={rowBusy || renameSaving || unmergingRuleId != null}
                     >
                       <Icon name="pencil" size={13} />
                     </button>
@@ -2012,7 +2231,68 @@
                     >
                       <Icon name="pencil" size={13} />
                     </button>
+                    <button
+                      type="button"
+                      class="icon-btn icon-note"
+                      class:is-active={row.note != null}
+                      aria-expanded={editingNoteRowKey === row.key}
+                      title={row.note != null ? 'Zeitraum-Notiz bearbeiten' : 'Zeitraum notieren'}
+                      aria-label={row.note != null
+                        ? `Zeitraum-Notiz für ${row.speakerName} als ${row.characterName} bearbeiten`
+                        : `Zeitraum für ${row.speakerName} als ${row.characterName} notieren`}
+                      onclick={() => startEditNote(row)}
+                      disabled={rowBusy || noteSaving}
+                    >
+                      <Icon name="note" size={13} />
+                    </button>
                   </div>
+                  {#if editingNoteRowKey === row.key}
+                    {#if details.length > 0}
+                      <div class="role-details muted">{details.join(' · ')}</div>
+                    {/if}
+                    <form class="note-form" onsubmit={(e) => onSaveNote(e, row)}>
+                      <input
+                        type="text"
+                        use:focusOnMount
+                        bind:value={noteInput}
+                        aria-label={`Zeitraum-Notiz für ${row.speakerName} als ${row.characterName}`}
+                        placeholder="z. B. Staffel 1–4, ab Folge 20"
+                        oninput={() => (noteError = null)}
+                        onkeydown={(e) => {
+                          if (e.key === 'Escape') cancelNoteEdit();
+                        }}
+                        disabled={noteSaving || rowBusy}
+                      />
+                      <button type="submit" class="sm primary" disabled={noteSaving || rowBusy}>
+                        {noteSaving ? '…' : 'Speichern'}
+                      </button>
+                      {#if row.note != null}
+                        <button
+                          type="button"
+                          class="sm"
+                          onclick={() => onClearNote(row)}
+                          disabled={noteSaving || rowBusy}
+                        >
+                          Leeren
+                        </button>
+                      {/if}
+                      <button
+                        type="button"
+                        class="sm"
+                        onclick={cancelNoteEdit}
+                        disabled={noteSaving}
+                      >
+                        Abbrechen
+                      </button>
+                    </form>
+                    {#if noteError}
+                      <div class="inline-error small" role="alert">{noteError}</div>
+                    {/if}
+                  {:else if details.length > 0 || row.note != null}
+                    <div class="role-details muted">
+                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span aria-hidden="true"> — </span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
+                    </div>
+                  {/if}
                   {#if row.correctedFrom != null}
                     <div class="corrected-note muted">
                       <span>korrigiert (Quelle: {row.correctedFrom})</span>
@@ -2100,10 +2380,16 @@
                 busyMappingId != null ||
                 anisearchImporting ||
                 anisearchUrlAdding}
+              {@const details = rowDetails(row)}
               <tr class="hidden-row">
                 <td>{row.characterName}</td>
                 <td>
                   <a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a>
+                  {#if details.length > 0 || row.note != null}
+                    <div class="role-details muted">
+                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span aria-hidden="true"> — </span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
+                    </div>
+                  {/if}
                   {#if row.correctedFrom != null}
                     <div class="corrected-note muted">
                       <span>korrigiert (Quelle: {row.correctedFrom})</span>
@@ -2445,18 +2731,71 @@
   }
 
   .rename-form,
-  .speaker-edit-form {
+  .speaker-edit-form,
+  .note-form {
     display: flex;
     align-items: center;
     gap: 0.3rem;
     flex-wrap: wrap;
+    font-weight: 400;
+  }
+
+  .note-form {
+    margin-top: 0.25rem;
   }
 
   .rename-form input[type='text'],
-  .speaker-edit-form input[type='text'] {
+  .speaker-edit-form input[type='text'],
+  .note-form input[type='text'] {
     flex: 1 1 160px;
     min-width: 120px;
     padding: 0.2rem 0.45rem;
+  }
+
+  .merge-hint {
+    margin-top: 0.3rem;
+  }
+
+  .merged-section {
+    margin-top: 0.4rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--border-subtle);
+    font-weight: 400;
+  }
+
+  .merged-heading {
+    margin-bottom: 0.25rem;
+  }
+
+  .merged-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .merged-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .merged-name {
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .merged-confirm {
+    margin-top: 0.25rem;
+    padding: 0.4rem 0.55rem;
+  }
+
+  .merged-confirm p {
+    margin: 0 0 0.35rem;
   }
 
   .speaker-edit {
@@ -2504,6 +2843,13 @@
 
   .speaker-hint {
     margin-top: 0.25rem;
+  }
+
+  .role-details {
+    margin-top: 0.15rem;
+    font-size: 0.78rem;
+    font-weight: 400;
+    line-height: 1.3;
   }
 
   .corrected-note {
@@ -2600,14 +2946,25 @@
   }
 
   button.icon-rename,
-  button.icon-edit-speaker {
+  button.icon-edit-speaker,
+  button.icon-note {
     opacity: 0.6;
   }
 
+  button.icon-note.is-active {
+    color: var(--accent);
+    opacity: 1;
+  }
+
   button.icon-rename:hover:not(:disabled),
-  button.icon-edit-speaker:hover:not(:disabled) {
+  button.icon-edit-speaker:hover:not(:disabled),
+  button.icon-note:hover:not(:disabled) {
     color: var(--text);
     opacity: 1;
+  }
+
+  button.icon-note.is-active:hover:not(:disabled) {
+    color: var(--accent);
   }
 
   button.icon-hide {
