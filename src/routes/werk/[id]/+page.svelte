@@ -628,6 +628,12 @@
       }
     } catch (e) {
       anisearchImportError = errorMessage(e);
+      // Bereits angelegte Zuordnungen anzeigen, damit ein erneuter Versuch keine Dubletten anlegt.
+      try {
+        await reloadWork(id);
+      } catch {
+        // Fehler oben ist bereits sichtbar.
+      }
     } finally {
       anisearchImporting = false;
     }
