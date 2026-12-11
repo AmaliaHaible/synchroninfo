@@ -2064,7 +2064,7 @@
                               <div class="notice-box merged-confirm" role="alert">
                                 <p>
                                   „{item.fromName}“ wieder als eigene Rolle trennen? „Kenne ich“ bleibt bei der Rolle
-                                  „{row.characterName}“, die ihren Namen behält.
+                                  „{row.characterName}“, die ihren Namen behält. Getrennt werden nur Einträge, die in der Quelle genau „{item.fromName}“ heißen.
                                 </p>
                                 <div class="row">
                                   <button
