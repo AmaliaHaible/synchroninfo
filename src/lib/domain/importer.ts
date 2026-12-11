@@ -1,4 +1,5 @@
 import type { Db } from '$lib/db/db';
+import type { TvdbClient } from '$lib/meta/tvdb';
 import type { SourceAdapter, SourceId, SourceWorkPage } from '$lib/sources/types';
 import { errorMessage } from '$lib/errors';
 import { normName } from '$lib/text/normalize';
@@ -123,8 +124,16 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
   }
 }
 
-/** Aktualisiert alle Quell-Zuordnungen eines Werks nacheinander; ein Fehler stoppt die übrigen nicht. */
-export async function refreshWork(db: Db, adapters: Adapters, workId: number): Promise<ImportResult[]> {
+/**
+ * Aktualisiert alle Quell-Zuordnungen eines Werks nacheinander; ein Fehler stoppt die übrigen nicht.
+ * Mit `tvdb` wird danach ein fehlendes Erscheinungsdatum nachgetragen (Fehler dabei werden ignoriert).
+ */
+export async function refreshWork(
+  db: Db,
+  adapters: Adapters,
+  workId: number,
+  tvdb?: TvdbClient
+): Promise<ImportResult[]> {
   const mappings = await db.select<{ id: number }>('SELECT id FROM source_mapping WHERE work_id = ? ORDER BY id', [
     workId
   ]);
@@ -132,7 +141,27 @@ export async function refreshWork(db: Db, adapters: Adapters, workId: number): P
   for (const m of mappings) {
     results.push(await importMapping(db, adapters, m.id));
   }
+  if (tvdb) await backfillReleaseDate(db, tvdb, workId);
   return results;
+}
+
+async function backfillReleaseDate(db: Db, tvdb: TvdbClient, workId: number): Promise<void> {
+  try {
+    const rows = await db.select<{ tvdb_id: string; tvdb_kind: 'movie' | 'series' }>(
+      `SELECT tvdb_id, tvdb_kind FROM work
+       WHERE id = ? AND tvdb_id IS NOT NULL AND tvdb_kind IS NOT NULL AND release_date IS NULL`,
+      [workId]
+    );
+    if (rows.length === 0) return;
+    const hit = await tvdb.details(rows[0].tvdb_kind, rows[0].tvdb_id);
+    if (hit?.releaseDate == null) return;
+    await db.execute('UPDATE work SET release_date = ? WHERE id = ? AND release_date IS NULL', [
+      hit.releaseDate,
+      workId
+    ]);
+  } catch {
+    // Ohne API-Key oder Netz bleibt das Datum einfach leer; die Importergebnisse sind davon unabhängig.
+  }
 }
 
 /**

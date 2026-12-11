@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import {
   commitAdd,
   findSourceCandidates,
-  missingFromCollection,
   prepareAdd,
   WorkExistsError
 } from '$lib/domain/matching';
@@ -429,54 +428,5 @@ describe('commitAdd (seen, release date, new collection)', () => {
     const [n] = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM work');
     expect(Number(n.n)).toBe(0);
     expect(await db.select('SELECT id FROM collection')).toHaveLength(0);
-  });
-});
-
-describe('missingFromCollection', () => {
-  it('keeps a series whose id equals a local movie id', async () => {
-    const db = await createTestDb();
-    const cid = await createCollection(db, 'Mix', {
-      provider: 'tvdb',
-      externalId: '20',
-      name: 'Mix'
-    });
-    await createWork(db, {
-      type: 'film',
-      title: 'Film',
-      tvdbId: '5',
-      tvdbKind: 'movie'
-    });
-    const series: MetaHit = { ...hit('5', 'Serie', 2010), kind: 'series' };
-    const tvdb = fakeTvdb({
-      async listMembers() {
-        return [hit('5', 'Film'), series];
-      }
-    });
-    const missing = await missingFromCollection(db, tvdb, cid);
-    expect(missing).toEqual([series]);
-  });
-
-  it('lists only not-yet-imported members', async () => {
-    const db = await createTestDb();
-    const cid = await createCollection(db, 'MCU', {
-      provider: 'tvdb',
-      externalId: '20',
-      name: 'MCU'
-    });
-    await createWork(db, {
-      type: 'film',
-      title: 'Iron Man',
-      tvdbId: '1',
-      tvdbKind: 'movie'
-    });
-    const members = [hit('1', 'Iron Man'), hit('2', 'Iron Man 2', 2010), hit('3', 'Iron Man 3', 2013)];
-    const tvdb = fakeTvdb({
-      async listMembers(id) {
-        expect(id).toBe('20');
-        return members;
-      }
-    });
-    const missing = await missingFromCollection(db, tvdb, cid);
-    expect(missing.map((m) => m.externalId)).toEqual(['2', '3']);
   });
 });

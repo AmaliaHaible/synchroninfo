@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Db } from '$lib/db/db';
+import type { MetaHit, TvdbClient } from '$lib/meta/tvdb';
 import { EMPTY_IMPORT_ERROR, importMapping, overrideKey, refreshWork } from '$lib/domain/importer';
 import { PageStructureError } from '$lib/sources/types';
 import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/types';
@@ -344,5 +345,89 @@ describe('importMapping', () => {
     expect(speakers.map((s) => s.id)).toContain(hermine.speaker_id);
     expect(await db.select('SELECT 1 FROM speaker_ref WHERE speaker_id = ?', [ron.speaker_id])).toHaveLength(0);
     expect(await db.select('SELECT 1 FROM speaker_ref WHERE speaker_id = ?', [hermine.speaker_id])).toHaveLength(1);
+  });
+});
+
+describe('refreshWork release date backfill', () => {
+  function tvdbWith(details: TvdbClient['details']): TvdbClient & { calls: string[] } {
+    const calls: string[] = [];
+    return {
+      calls,
+      search: async () => [],
+      searchBoth: async () => ({ hits: [], errors: [] }),
+      lists: async () => [],
+      listMembers: async () => [],
+      details: async (kind, id) => {
+        calls.push(`${kind}:${id}`);
+        return details(kind, id);
+      }
+    };
+  }
+
+  function detailsHit(releaseDate: string | null): MetaHit {
+    return {
+      provider: 'tvdb',
+      externalId: '42',
+      kind: 'movie',
+      title: 'Anderer Titel',
+      originalTitle: 'Other',
+      year: 1999,
+      imageUrl: 'https://img/x.jpg',
+      releaseDate
+    };
+  }
+
+  async function tvdbWork(db: Db, releaseDate: string | null): Promise<{ workId: number; mappingId: number }> {
+    const ids = await setup(db);
+    await db.execute("UPDATE work SET tvdb_id = '42', tvdb_kind = 'movie', release_date = ? WHERE id = ?", [
+      releaseDate,
+      ids.workId
+    ]);
+    return ids;
+  }
+
+  async function workRow(db: Db, workId: number) {
+    const [w] = await db.select<{
+      title: string;
+      year: number | null;
+      image_url: string | null;
+      release_date: string | null;
+    }>('SELECT title, year, image_url, release_date FROM work WHERE id = ?', [workId]);
+    return w;
+  }
+
+  it('refreshWork fills release_date via tvdb.details', async () => {
+    const db = await createTestDb();
+    const { workId, mappingId } = await tvdbWork(db, null);
+    const tvdb = tvdbWith(async () => detailsHit('1999-03-31'));
+    const results = await refreshWork(db, { synchronkartei: fakeAdapter(page(THREE)) }, workId, tvdb);
+    expect(results).toEqual([{ mappingId, credits: 3, error: null }]);
+    expect(tvdb.calls).toEqual(['movie:42']);
+    expect(await workRow(db, workId)).toEqual({
+      title: 'Werk',
+      year: null,
+      image_url: null,
+      release_date: '1999-03-31'
+    });
+  });
+
+  it('refreshWork ignores tvdb errors', async () => {
+    const db = await createTestDb();
+    const { workId, mappingId } = await tvdbWork(db, null);
+    const tvdb = tvdbWith(async () => {
+      throw new Error('TVDB-API-Key fehlt');
+    });
+    const results = await refreshWork(db, { synchronkartei: fakeAdapter(page(THREE)) }, workId, tvdb);
+    expect(results).toEqual([{ mappingId, credits: 3, error: null }]);
+    expect((await workRow(db, workId)).release_date).toBeNull();
+  });
+
+  it('refreshWork never overwrites release_date', async () => {
+    const db = await createTestDb();
+    const { workId } = await tvdbWork(db, '2000-01-01');
+    const tvdb = tvdbWith(async () => detailsHit('1999-03-31'));
+    await refreshWork(db, { synchronkartei: fakeAdapter(page(THREE)) }, workId, tvdb);
+    expect(tvdb.calls).toEqual([]);
+    expect((await workRow(db, workId)).release_date).toBe('2000-01-01');
   });
 });

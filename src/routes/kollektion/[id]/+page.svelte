@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { missingFromCollection } from '$lib/domain/matching';
+  import { fetchCollectionLists, getCachedMissing, storeListMembers } from '$lib/domain/listcache';
   import {
     getCollectionView,
     searchAll,
@@ -113,7 +113,11 @@
     missingChecked = true;
     try {
       const { db, tvdb } = await getServices();
-      const items = await missingFromCollection(db, tvdb, id);
+      const lists = await fetchCollectionLists(db, tvdb, id);
+      await serialize(async () => {
+        for (const l of lists) await storeListMembers(db, l.listId, l.members);
+      });
+      const { items } = await getCachedMissing(db, id);
       if (seq !== missingSeq || collectionId !== id) return;
       missingItems = items;
     } catch (e) {
