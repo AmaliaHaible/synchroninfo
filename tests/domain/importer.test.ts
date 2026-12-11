@@ -348,6 +348,102 @@ describe('importMapping', () => {
   });
 });
 
+describe('importMapping title and game metadata', () => {
+  const GAME_PAGE: SourceWorkPage = {
+    title: 'XEL',
+    year: 2012,
+    originalTitle: 'XEL Original',
+    releaseDate: '2012-10-26',
+    versionLabel: null,
+    credits: THREE
+  };
+
+  async function setupGame(
+    db: Db,
+    fields: { year?: number | null; release_date?: string | null; original_title?: string | null } = {}
+  ): Promise<{ workId: number; mappingId: number }> {
+    const w = await db.execute(
+      "INSERT INTO work (type, title, year, release_date, original_title) VALUES ('spiel', 'XEL', ?, ?, ?)",
+      [fields.year ?? null, fields.release_date ?? null, fields.original_title ?? null]
+    );
+    const m = await db.execute("INSERT INTO source_mapping (work_id, source, url) VALUES (?, 'spielestimmen', ?)", [
+      w.lastInsertId,
+      'https://spielestimmen.de/spiele/xel/'
+    ]);
+    return { workId: w.lastInsertId, mappingId: m.lastInsertId };
+  }
+
+  function gameAdapter(p: SourceWorkPage): SourceAdapter {
+    return { ...fakeAdapter(p), id: 'spielestimmen', kinds: ['spiel'] };
+  }
+
+  async function workFields(db: Db, workId: number) {
+    const [w] = await db.select<{ year: number | null; release_date: string | null; original_title: string | null }>(
+      'SELECT year, release_date, original_title FROM work WHERE id = ?',
+      [workId]
+    );
+    return w;
+  }
+
+  it('import stores mapping title', async () => {
+    const db = await createTestDb();
+    const { mappingId } = await setup(db);
+    await importMapping(db, { synchronkartei: fakeAdapter(page(THREE)) }, mappingId);
+    const [m] = await db.select<{ title: string | null }>('SELECT title FROM source_mapping WHERE id = ?', [mappingId]);
+    expect(m.title).toBe('Werk');
+  });
+
+  it('game import fills empty work fields', async () => {
+    const db = await createTestDb();
+    const { workId, mappingId } = await setupGame(db);
+    const r = await importMapping(db, { spielestimmen: gameAdapter(GAME_PAGE) }, mappingId);
+    expect(r.error).toBeNull();
+    expect(await workFields(db, workId)).toEqual({
+      year: 2012,
+      release_date: '2012-10-26',
+      original_title: 'XEL Original'
+    });
+  });
+
+  it('a failure while filling game fields does not mark the import failed', async () => {
+    const db = await createTestDb();
+    const { workId, mappingId } = await setupGame(db);
+    const failing: Db = {
+      select: (sql, params) => db.select(sql, params),
+      execute: async (sql, params) => {
+        if (sql.startsWith('UPDATE work SET year')) throw new Error('disk full');
+        return db.execute(sql, params);
+      }
+    };
+    const r = await importMapping(failing, { spielestimmen: gameAdapter(GAME_PAGE) }, mappingId);
+    expect(r).toMatchObject({ credits: 3, error: null });
+    expect(await lastError(db, mappingId)).toBeNull();
+    expect(await credits(db, workId)).toHaveLength(3);
+  });
+
+  it('game import never overwrites work fields', async () => {
+    const db = await createTestDb();
+    const { workId, mappingId } = await setupGame(db, {
+      year: 2011,
+      release_date: '2011-01-01',
+      original_title: 'Mein Titel'
+    });
+    await importMapping(db, { spielestimmen: gameAdapter(GAME_PAGE) }, mappingId);
+    expect(await workFields(db, workId)).toEqual({
+      year: 2011,
+      release_date: '2011-01-01',
+      original_title: 'Mein Titel'
+    });
+  });
+
+  it('non-game import leaves work fields alone', async () => {
+    const db = await createTestDb();
+    const { workId, mappingId } = await setup(db);
+    await importMapping(db, { synchronkartei: fakeAdapter({ ...GAME_PAGE, versionLabel: 'Kinofassung' }) }, mappingId);
+    expect(await workFields(db, workId)).toEqual({ year: null, release_date: null, original_title: null });
+  });
+});
+
 describe('refreshWork release date backfill', () => {
   function tvdbWith(details: TvdbClient['details']): TvdbClient & { calls: string[] } {
     const calls: string[] = [];

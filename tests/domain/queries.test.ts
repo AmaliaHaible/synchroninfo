@@ -8,6 +8,7 @@ import {
   getSpeakerView,
   getWorkView,
   compareRelease,
+  findRenameTarget,
   listCollections,
   listWorks,
   searchAll
@@ -25,6 +26,7 @@ import {
   setSeen,
   setWorkCollection
 } from '$lib/domain/works';
+import { normName } from '$lib/text/normalize';
 import { createTestDb } from '../helpers/test-db';
 
 const SPEAKERS: Record<string, number> = { 'Tobias Meister': 1, 'Katrin Fröhlich': 2, 'Andere Person': 3 };
@@ -52,6 +54,43 @@ function fakeAdapter(pages: Map<string, SourceWorkPage>): SourceAdapter {
       return p;
     }
   };
+}
+
+function skCredit(roleName: string, speakerName: string, position: number, isMain: boolean | null = null): SourceCredit {
+  return {
+    roleName,
+    speakerName,
+    speakerUrl: `https://www.synchronkartei.de/sprecher/${normName(speakerName).replace(/ /g, '-')}`,
+    isMain,
+    position,
+    imageUrl: null
+  };
+}
+
+function aniCredit(roleName: string, speakerName: string, position: number, isMain: boolean | null = null): SourceCredit {
+  return {
+    roleName,
+    speakerName,
+    speakerUrl: `https://www.anisearch.de/person/${position}`,
+    isMain,
+    position,
+    imageUrl: null
+  };
+}
+
+/** Legt eine aniSearch-Zuordnung an und importiert deren Besetzung. */
+async function importAnisearch(db: Db, workId: number, credits: SourceCredit[]): Promise<number> {
+  const url = `https://www.anisearch.de/anime/${workId}`;
+  const mappingId = await addMapping(db, workId, 'anisearch', url);
+  const adapter: SourceAdapter = {
+    id: 'anisearch',
+    kinds: ['film', 'serie'],
+    search: async () => [],
+    fetchWork: async () => ({ title: 'Werk', year: null, versionLabel: null, credits })
+  };
+  const r = await importMapping(db, { anisearch: adapter }, mappingId);
+  expect(r.error).toBeNull();
+  return mappingId;
 }
 
 /** Legt eine Synchronkartei-Zuordnung an und importiert die Besetzung. */
@@ -301,6 +340,73 @@ describe('getWorkView', () => {
     ]);
   });
 
+  it('work view merges sources into one row', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'serie', title: 'Anime', year: 2010 });
+    await importCast(db, work, [skCredit('Ernest', 'Alexander Merbeth', 1)], 'TV');
+    await importAnisearch(db, work, [aniCredit('Ernest', 'Alexander MERBETH', 1)]);
+
+    const view = (await getWorkView(db, work))!;
+    expect(view.credits).toHaveLength(2);
+    expect(view.rows).toHaveLength(1);
+    const row = view.rows[0];
+    expect(row).toMatchObject({
+      characterName: 'Ernest',
+      speakerName: 'Alexander Merbeth',
+      sources: ['synchronkartei', 'anisearch'],
+      versionLabels: ['TV'],
+      isMain: false,
+      hidden: false,
+      known: false,
+      manualCreditId: null
+    });
+    expect(row.creditIds.sort((a, b) => a - b)).toEqual(view.credits.map((c) => c.id).sort());
+    expect(row.key).toBe(`${row.characterId}:${row.speakerId}:0`);
+  });
+
+  it('row isMain if any source marks it', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'serie', title: 'Anime', year: 2010 });
+    await importCast(db, work, [skCredit('Nebenrolle', 'Andere Person', 1), skCredit('Ernest', 'Alexander Merbeth', 2)]);
+    await importAnisearch(db, work, [aniCredit('Ernest', 'Alexander Merbeth', 1, true)]);
+    const manualId = await addManualCredit(db, work, 'Ernest', 'Alexander Merbeth', false);
+
+    const view = (await getWorkView(db, work))!;
+    expect(view.rows.map((r) => [r.characterName, r.isMain, r.sources, r.manualCreditId])).toEqual([
+      ['Ernest', true, ['synchronkartei', 'anisearch', 'manual'], manualId],
+      ['Nebenrolle', false, ['synchronkartei'], null]
+    ]);
+  });
+
+  it('hidden credits form their own row', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'serie', title: 'Anime', year: 2010 });
+    await importCast(db, work, [skCredit('Ernest', 'Alexander Merbeth', 1)]);
+    await importAnisearch(db, work, [aniCredit('Ernest', 'Alexander Merbeth', 1)]);
+    const [ani] = await db.select<{ id: number }>('SELECT id FROM credit WHERE raw_speaker_url LIKE ?', [
+      '%anisearch%'
+    ]);
+    await setCreditOverride(db, ani.id, { hidden: true });
+
+    const view = (await getWorkView(db, work))!;
+    expect(view.rows.map((r) => [r.hidden, r.sources, r.creditIds])).toEqual([
+      [false, ['synchronkartei'], [expect.any(Number)]],
+      [true, ['anisearch'], [ani.id]]
+    ]);
+  });
+
+  it('versionCount counts only synchronkartei mappings', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'serie', title: 'Anime', year: 2010 });
+    expect((await getWorkView(db, work))!.versionCount).toBe(0);
+    await importCast(db, work, [skCredit('Ernest', 'Alexander Merbeth', 1)], 'TV', 'https://www.synchronkartei.de/serie/1');
+    await importCast(db, work, [skCredit('Ernest', 'Andere Person', 1)], 'DVD', 'https://www.synchronkartei.de/serie/2');
+    await importAnisearch(db, work, [aniCredit('Ernest', 'Alexander Merbeth', 1)]);
+    const view = (await getWorkView(db, work))!;
+    expect(view.mappings).toHaveLength(3);
+    expect(view.versionCount).toBe(2);
+  });
+
   it('work without collection', async () => {
     const db = await createTestDb();
     const s = await scenario(db);
@@ -537,5 +643,26 @@ describe('listCollections', () => {
       { id: marvel, name: 'Marvel' },
       { id: starWars, name: 'Star Wars' }
     ]);
+  });
+});
+
+describe('findRenameTarget', () => {
+  it('finds another role with the same normalized name in the same scope only', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Layton');
+    const a = await createWork(db, { type: 'spiel', title: 'A', year: 2009 });
+    const b = await createWork(db, { type: 'spiel', title: 'B', year: 2010 });
+    const other = await createWork(db, { type: 'spiel', title: 'C', year: 2011 });
+    await setWorkCollection(db, a, col);
+    await setWorkCollection(db, b, col);
+    await importCast(db, a, [credit('Hershel Layton', 'Mario Hassert', 1)], null, 'https://www.synchronkartei.de/film/x1');
+    await importCast(db, b, [credit('Professor Layton', 'Mario Hassert', 1)], null, 'https://www.synchronkartei.de/film/x2');
+    await importCast(db, other, [credit('Luke', 'Sprecher Z', 1)], null, 'https://www.synchronkartei.de/film/x3');
+    const view = (await getCollectionView(db, col))!;
+    const hershel = view.characters.find((c) => c.name === 'Hershel Layton')!;
+    const prof = view.characters.find((c) => c.name === 'Professor Layton')!;
+    expect(await findRenameTarget(db, hershel.id, '  professor LAYTON ')).toEqual({ id: prof.id, name: 'Professor Layton' });
+    expect(await findRenameTarget(db, hershel.id, 'Hershel Layton')).toBeNull();
+    expect(await findRenameTarget(db, hershel.id, 'Luke')).toBeNull();
   });
 });

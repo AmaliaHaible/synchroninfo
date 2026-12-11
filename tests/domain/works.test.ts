@@ -5,6 +5,8 @@ import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/t
 import {
   addManualCredit,
   addMapping,
+  addMappingChecked,
+  checkSourceUrl,
   createCollection,
   createWork,
   deleteManualCredit,
@@ -18,10 +20,13 @@ import {
   setKnown,
   setMyVersion,
   setReleaseDate,
+  setRowHidden,
+  setRowMain,
   setSeen,
   setWorkCollection,
   splitSpeakerRef
 } from '$lib/domain/works';
+import { getWorkView } from '$lib/domain/queries';
 import { createTestDb } from '../helpers/test-db';
 
 function credit(roleName: string, speakerName: string, n: number, isMain: boolean | null = null): SourceCredit {
@@ -563,7 +568,146 @@ describe('speakers', () => {
   });
 });
 
+const ANI_URL = 'https://www.anisearch.de/anime/1';
+
+/** Synchronkartei (URL1) und aniSearch (ANI_URL) mit derselben Rolle/demselben Sprecher. */
+function twoSourceAdapters(pages: Record<string, SourceWorkPage>) {
+  const anisearch: SourceAdapter = {
+    id: 'anisearch',
+    kinds: ['film', 'serie'],
+    search: async () => [],
+    fetchWork: async (url) => {
+      const p = pages[url];
+      if (!p) throw new Error(`unbekannte URL ${url}`);
+      return p;
+    }
+  };
+  return { ...fakeAdapter(pages), anisearch };
+}
+
+function aniCredit(roleName: string, speakerName: string, n: number, isMain: boolean | null = null): SourceCredit {
+  return { ...credit(roleName, speakerName, n, isMain), speakerUrl: `https://www.anisearch.de/person/${n}` };
+}
+
+describe('row actions', () => {
+  async function mergedWork() {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      // Dieselbe Rolle zweimal in einer Quelle (z. B. zwei Abschnitte) → ein Override-Tupel.
+      [URL1]: page([
+        credit('Ernest', 'Alexander Merbeth', 1),
+        { ...credit('Ernest', 'Alexander Merbeth', 1), position: 2 }
+      ]),
+      [ANI_URL]: page([aniCredit('Ernest', 'Alexander MERBETH', 1)])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    expect((await importMapping(db, adapters, ani)).error).toBeNull();
+    return { db, adapters, workId };
+  }
+
+  it('row override survives refresh', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    let view = (await getWorkView(db, workId))!;
+    expect(view.rows).toHaveLength(1);
+    expect(view.rows[0].creditIds).toHaveLength(3);
+
+    await setRowHidden(db, view.rows[0].creditIds, true);
+    expect((await credits(db, workId)).map((r) => r.hidden)).toEqual([1, 1, 1]);
+    // Ein Override je Rohtupel (Quelle, Rolle, Sprecher), nicht je Credit.
+    expect(await db.select('SELECT source, hidden FROM credit_override ORDER BY source')).toEqual([
+      { source: 'anisearch', hidden: 1 },
+      { source: 'synchronkartei', hidden: 1 }
+    ]);
+
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => r.hidden)).toEqual([1, 1, 1]);
+    view = (await getWorkView(db, workId))!;
+    expect(view.rows.map((r) => [r.hidden, r.sources])).toEqual([[true, ['synchronkartei', 'anisearch']]]);
+
+    await setRowHidden(db, view.rows[0].creditIds, null);
+    expect((await credits(db, workId)).map((r) => r.hidden)).toEqual([0, 0, 0]);
+    expect(await db.select('SELECT id FROM credit_override')).toEqual([]);
+  });
+
+  it('setRowMain marks all credits of a row incl. manual ones', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    const manualId = await addManualCredit(db, workId, 'Ernest', 'Alexander Merbeth', false);
+    let view = (await getWorkView(db, workId))!;
+    expect(view.rows).toHaveLength(1);
+    expect(view.rows[0].manualCreditId).toBe(manualId);
+
+    await setRowMain(db, view.rows[0].creditIds, true);
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => r.is_main)).toEqual([1, 1, 1, 1]);
+    view = (await getWorkView(db, workId))!;
+    expect(view.rows[0].isMain).toBe(true);
+
+    await setRowMain(db, view.rows[0].creditIds, false);
+    expect((await credits(db, workId)).map((r) => r.is_main)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('row overrides carry over to a newly added source', async () => {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      [URL1]: page([credit('Ernest', 'Alexander Merbeth', 1), credit('Flora', 'Gabrielle Pietermann', 2, true)]),
+      [ANI_URL]: page([
+        aniCredit('Ernest', 'Alexander Merbeth', 1, true),
+        aniCredit('Flora', 'Gabrielle Pietermann', 2, true)
+      ])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    let view = (await getWorkView(db, workId))!;
+    const row = (name: string) => view.rows.find((r) => r.characterName === name)!;
+    await setRowHidden(db, row('Ernest').creditIds, true);
+    await setRowMain(db, row('Flora').creditIds, false);
+
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    expect((await importMapping(db, adapters, ani)).error).toBeNull();
+    view = (await getWorkView(db, workId))!;
+    const summary = () =>
+      view.rows
+        .map((r) => [r.characterName, r.hidden, r.isMain, r.sources])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    expect(summary()).toEqual([
+      ['Ernest', true, true, ['synchronkartei', 'anisearch']],
+      ['Flora', false, false, ['synchronkartei', 'anisearch']]
+    ]);
+    expect(view.mappings.map((m) => m.creditCount)).toEqual([2, 2]);
+
+    await refreshWork(db, adapters, workId);
+    view = (await getWorkView(db, workId))!;
+    expect(summary()).toEqual([
+      ['Ernest', true, true, ['synchronkartei', 'anisearch']],
+      ['Flora', false, false, ['synchronkartei', 'anisearch']]
+    ]);
+  });
+
+  it('a speaker-only override is not copied to a new source', async () => {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      [URL1]: page([credit('Ernest', 'Alexander Merbeth', 1)]),
+      [ANI_URL]: page([aniCredit('Ernest', 'Alexander Merbeth', 1, true)])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    const [c] = await credits(db, workId);
+    await setCreditOverride(db, c.id, { speakerId: c.speaker_id });
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    await importMapping(db, adapters, ani);
+    expect(await db.select('SELECT source FROM credit_override')).toEqual([{ source: 'synchronkartei' }]);
+    expect((await getWorkView(db, workId))!.rows.map((r) => r.isMain)).toEqual([true]);
+  });
+});
+
 describe('mappings and deletion', () => {
+  it('setMyVersion rejects anisearch mapping', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'serie', title: 'Anime' });
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    await expect(setMyVersion(db, workId, ani)).rejects.toThrow('Nur Synchronkartei-Fassungen sind wählbar');
+    expect(await db.select('SELECT my_version_mapping_id AS v FROM work')).toEqual([{ v: null }]);
+  });
+
   it('removeMapping clears my_version', async () => {
     const db = await createTestDb();
     const adapters = fakeAdapter({
@@ -640,5 +784,103 @@ describe('mappings and deletion', () => {
     expect((await credits(db, b)).map((r) => [r.role, r.character_id, r.speaker_id])).toEqual([
       ['Professor Layton', ch, s]
     ]);
+  });
+});
+
+describe('addMappingChecked', () => {
+  function stub(id: SourceAdapter['id'], kinds: SourceAdapter['kinds']): SourceAdapter {
+    return {
+      id,
+      kinds,
+      search: async () => [],
+      fetchWork: async () => page([])
+    };
+  }
+
+  function checkedAdapters(anisearchKind: 'film' | 'serie') {
+    const infoCalls: string[] = [];
+    const anisearch = {
+      ...stub('anisearch', ['film', 'serie']),
+      related: async () => [],
+      fetchWorkInfo: async (url: string) => {
+        infoCalls.push(url);
+        return { ...page([]), kind: anisearchKind, anisearchId: '5316' };
+      }
+    };
+    return {
+      adapters: {
+        synchronkartei: stub('synchronkartei', ['film', 'serie']),
+        spielestimmen: stub('spielestimmen', ['spiel']),
+        anisearch
+      },
+      infoCalls
+    };
+  }
+
+  it('checkSourceUrl validates (incl. aniSearch kind) without writing', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'Film' });
+    const { adapters, infoCalls } = checkedAdapters('film');
+    expect(await checkSourceUrl(db, adapters, workId, 'https://www.anisearch.de/anime/5316,professor-layton')).toEqual({
+      source: 'anisearch',
+      url: 'https://www.anisearch.de/anime/5316'
+    });
+    expect(infoCalls).toEqual(['https://www.anisearch.de/anime/5316']);
+    expect(await checkSourceUrl(db, adapters, workId, 'kein link')).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
+  it('rejects spielestimmen URL on a film', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'Film' });
+    const { adapters } = checkedAdapters('film');
+    const r = await addMappingChecked(db, adapters, workId, 'https://spielestimmen.de/spiele/professor-layton/');
+    expect(r).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
+  it('rejects anisearch film on a serie', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'serie', title: 'Serie' });
+    const { adapters, infoCalls } = checkedAdapters('film');
+    const r = await addMappingChecked(db, adapters, workId, 'https://www.anisearch.de/anime/5316,professor-layton');
+    expect(r).toHaveProperty('error');
+    expect(infoCalls).toEqual(['https://www.anisearch.de/anime/5316']);
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
+  it('rejects a synchronkartei serie URL on a film and invalid input', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'Film' });
+    const { adapters } = checkedAdapters('film');
+    expect(await addMappingChecked(db, adapters, workId, 'https://www.synchronkartei.de/serie/1')).toHaveProperty(
+      'error'
+    );
+    expect(await addMappingChecked(db, adapters, workId, 'kein link')).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
+  it('accepts matching kinds and rejects a duplicate URL', async () => {
+    const db = await createTestDb();
+    const film = await createWork(db, { type: 'film', title: 'Film' });
+    const game = await createWork(db, { type: 'spiel', title: 'Spiel' });
+    const { adapters, infoCalls } = checkedAdapters('film');
+
+    const a = await addMappingChecked(db, adapters, film, 'https://www.anisearch.de/anime/5316');
+    const s = await addMappingChecked(db, adapters, film, URL1);
+    const g = await addMappingChecked(db, adapters, game, 'https://spielestimmen.de/spiele/professor-layton/');
+    expect(a).toHaveProperty('mappingId');
+    expect(s).toHaveProperty('mappingId');
+    expect(g).toHaveProperty('mappingId');
+    expect(infoCalls).toHaveLength(1);
+    expect(await db.select('SELECT work_id, source, url FROM source_mapping ORDER BY id')).toEqual([
+      { work_id: film, source: 'anisearch', url: 'https://www.anisearch.de/anime/5316' },
+      { work_id: film, source: 'synchronkartei', url: URL1 },
+      { work_id: game, source: 'spielestimmen', url: 'https://spielestimmen.de/spiele/professor-layton/' }
+    ]);
+
+    const dup = await addMappingChecked(db, adapters, film, `${URL1}/`);
+    expect(dup).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toHaveLength(3);
   });
 });

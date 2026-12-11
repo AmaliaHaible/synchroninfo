@@ -16,7 +16,10 @@
       "identifier": "http:default",
       "allow": [
         { "url": "https://www.synchronkartei.de/*" },
-        { "url": "https://api4.thetvdb.com/*" }
+        { "url": "https://api4.thetvdb.com/*" },
+        { "url": "https://www.anisearch.de/*" },
+        { "url": "https://spielestimmen.de/*" },
+        { "url": "https://query.wikidata.org/*" }
       ]
     }
   ]

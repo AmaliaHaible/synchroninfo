@@ -1,5 +1,8 @@
 import type { Db } from '$lib/db/db';
-import type { SourceId, WorkKind } from '$lib/sources/types';
+import { errorMessage } from '$lib/errors';
+import type { AnisearchAdapter } from '$lib/sources/anisearch';
+import type { SourceAdapter, SourceId, WorkKind } from '$lib/sources/types';
+import { parseSourceUrl, sourceLabel, workKindLabel } from '$lib/sources/urls';
 import { normName, searchText } from '$lib/text/normalize';
 import { applyOverride, cleanupOrphans, overrideKey } from './importer';
 import { reassignScope, resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
@@ -97,6 +100,62 @@ export async function addMapping(
   return r.lastInsertId;
 }
 
+type CheckAdapters = Partial<Record<SourceId, SourceAdapter>> & { anisearch?: AnisearchAdapter };
+
+/**
+ * Prüft eine vom Nutzer eingegebene Quell-URL gegen das Werk (Quelle unterstützt die Art, aniSearch-Art passt,
+ * URL noch nicht zugeordnet). Schreibt nichts; ruft für aniSearch die Werkseite ab, gehört also nicht in serialize().
+ */
+export async function checkSourceUrl(
+  db: Db,
+  adapters: CheckAdapters,
+  workId: number,
+  input: string
+): Promise<{ source: SourceId; url: string } | { error: string }> {
+  const parsed = parseSourceUrl(input);
+  if (!parsed.ok) return { error: parsed.error };
+  const rows = await db.select<{ type: WorkKind }>('SELECT type FROM work WHERE id = ?', [workId]);
+  if (rows.length === 0) return { error: `Werk ${workId} nicht gefunden` };
+  const workType = rows[0].type;
+
+  const adapter = adapters[parsed.source];
+  if (!adapter) return { error: `Keine Quelle „${sourceLabel(parsed.source)}“ verfügbar` };
+  const mismatch = (kind: WorkKind) =>
+    `Art passt nicht: ${sourceLabel(parsed.source)}-Eintrag „${workKindLabel(kind)}“, Werk „${workKindLabel(workType)}“.`;
+  if (!adapter.kinds.includes(workType)) {
+    return { error: `${sourceLabel(parsed.source)} passt nicht zur Art „${workKindLabel(workType)}“.` };
+  }
+  if (parsed.kind != null && parsed.kind !== workType) return { error: mismatch(parsed.kind) };
+
+  const dup = await db.select('SELECT id FROM source_mapping WHERE work_id = ? AND url = ?', [workId, parsed.url]);
+  if (dup.length > 0) return { error: 'Diese URL ist dem Werk bereits zugeordnet.' };
+
+  if (parsed.source === 'anisearch') {
+    const anisearch = adapters.anisearch;
+    if (!anisearch) return { error: 'Keine Quelle „aniSearch“ verfügbar' };
+    try {
+      const info = await anisearch.fetchWorkInfo(parsed.url);
+      if (info.kind !== workType) return { error: mismatch(info.kind) };
+    } catch (e) {
+      return { error: errorMessage(e) };
+    }
+  }
+
+  return { source: parsed.source, url: parsed.url };
+}
+
+/** checkSourceUrl und danach die Zuordnung anlegen. Importieren bleibt Sache des Aufrufers. */
+export async function addMappingChecked(
+  db: Db,
+  adapters: CheckAdapters,
+  workId: number,
+  input: string
+): Promise<{ mappingId: number } | { error: string }> {
+  const checked = await checkSourceUrl(db, adapters, workId, input);
+  if ('error' in checked) return checked;
+  return { mappingId: await addMapping(db, workId, checked.source, checked.url) };
+}
+
 /** Entfernt eine Zuordnung samt ihrer gescrapten Credits; „meine Fassung“ wird ggf. zurückgesetzt. */
 export async function removeMapping(db: Db, mappingId: number): Promise<void> {
   await db.execute('UPDATE work SET my_version_mapping_id = NULL WHERE my_version_mapping_id = ?', [mappingId]);
@@ -107,8 +166,12 @@ export async function removeMapping(db: Db, mappingId: number): Promise<void> {
 
 export async function setMyVersion(db: Db, workId: number, mappingId: number | null): Promise<void> {
   if (mappingId != null) {
-    const rows = await db.select('SELECT id FROM source_mapping WHERE id = ? AND work_id = ?', [mappingId, workId]);
+    const rows = await db.select<{ source: SourceId }>(
+      'SELECT source FROM source_mapping WHERE id = ? AND work_id = ?',
+      [mappingId, workId]
+    );
     if (rows.length === 0) throw new Error(`Zuordnung ${mappingId} gehört nicht zu Werk ${workId}`);
+    if (rows[0].source !== 'synchronkartei') throw new Error('Nur Synchronkartei-Fassungen sind wählbar');
   }
   await db.execute('UPDATE work SET my_version_mapping_id = ? WHERE id = ?', [mappingId, workId]);
 }
@@ -422,6 +485,49 @@ export async function setCreditOverride(
     await applyOverride(db, m.id);
   }
   await cleanupOrphans(db);
+}
+
+/** Blendet eine zusammengeführte Besetzungszeile (alle ihre Credits) aus bzw. ein; null hebt den Override auf. */
+export async function setRowHidden(db: Db, creditIds: number[], hidden: boolean | null): Promise<void> {
+  await setRowOverride(db, creditIds, { hidden });
+}
+
+/** Setzt/entfernt die Hauptrolle für alle Credits einer Besetzungszeile; null hebt den Override auf. */
+export async function setRowMain(db: Db, creditIds: number[], isMain: boolean | null): Promise<void> {
+  await setRowOverride(db, creditIds, { isMain });
+}
+
+/**
+ * Wendet einen Override auf jeden Credit einer Zeile an – je Rohtupel (Werk, Quelle, Rolle, Sprecher) genau
+ * einmal, da setCreditOverride ohnehin alle Credits dieses Tupels erfasst. Manuelle Credits einzeln.
+ */
+async function setRowOverride(
+  db: Db,
+  creditIds: number[],
+  o: { hidden?: boolean | null; isMain?: boolean | null }
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const id of creditIds) {
+    const rows = await db.select<{
+      work_id: number;
+      source: SourceId | null;
+      raw_role: string;
+      raw_speaker: string;
+    }>(
+      `SELECT c.work_id, m.source, c.raw_role, c.raw_speaker
+       FROM credit c LEFT JOIN source_mapping m ON m.id = c.mapping_id WHERE c.id = ?`,
+      [id]
+    );
+    if (rows.length === 0) throw new Error(`Credit ${id} nicht gefunden`);
+    const c = rows[0];
+    if (c.source != null) {
+      const k = overrideKey(c.raw_role, c.raw_speaker);
+      const tuple = JSON.stringify([c.work_id, c.source, k.roleNorm, k.speakerNorm]);
+      if (seen.has(tuple)) continue;
+      seen.add(tuple);
+    }
+    await setCreditOverride(db, id, o);
+  }
 }
 
 // ---------- Sprecher ----------

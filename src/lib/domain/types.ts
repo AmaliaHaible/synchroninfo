@@ -60,9 +60,12 @@ export interface WorkView {
     id: number;
     source: SourceId;
     url: string;
+    title: string | null;
     versionLabel: string | null;
     lastFetchedAt: string | null;
     lastError: string | null;
+    /** Anzahl der gescrapten Credits dieser Zuordnung. */
+    creditCount: number;
   }[];
   credits: {
     id: number;
@@ -76,6 +79,26 @@ export interface WorkView {
     versionLabel: string | null;
     known: boolean;
   }[];
+  /** Zusammengeführte Besetzungszeilen: eine je (Rolle, Sprecher, ausgeblendet) über alle Quellen. */
+  rows: CastRow[];
+  /** Anzahl der Synchronkartei-Zuordnungen (Fassungen). */
+  versionCount: number;
+}
+
+export interface CastRow {
+  key: string;
+  characterId: number;
+  characterName: string;
+  speakerId: number;
+  speakerName: string;
+  /** Dedupliziert, Reihenfolge synchronkartei, anisearch, spielestimmen, manual. */
+  sources: ('manual' | SourceId)[];
+  versionLabels: string[];
+  isMain: boolean;
+  hidden: boolean;
+  known: boolean;
+  creditIds: number[];
+  manualCreditId: number | null;
 }
 
 export interface CollectionView {
