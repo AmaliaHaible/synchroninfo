@@ -83,8 +83,14 @@ export interface CollectionView {
   name: string;
   refs: { provider: string; externalId: string; name: string }[];
   works: (WorkRef & { seen: boolean; mappingCount: number; lastError: string | null })[];
-  characters: { id: number; name: string; speakers: { id: number; name: string; known: boolean }[]; works: WorkRef[] }[];
+  characters: {
+    id: number;
+    name: string;
+    speakers: { id: number; name: string; known: boolean; works: WorkRef[] }[];
+  }[];
 }
+
+export type WorkListItem = WorkRef & { seen: boolean; collectionId: number | null; collectionName: string | null };
 
 export interface SearchHit {
   kind: 'speaker' | 'character' | 'work' | 'collection';

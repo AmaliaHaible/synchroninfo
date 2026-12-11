@@ -7,10 +7,12 @@ import {
   getDbSummary,
   getSpeakerView,
   getWorkView,
+  compareRelease,
   listCollections,
+  listWorks,
   searchAll
 } from '$lib/domain/queries';
-import type { RoleEntry } from '$lib/domain/types';
+import type { RoleEntry, WorkRef } from '$lib/domain/types';
 import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/types';
 import {
   addManualCredit,
@@ -332,8 +334,35 @@ describe('getCollectionView', () => {
     ]);
     expect(view.characters.map((c) => c.name)).toEqual(['Pepper Potts', IRON_MAN]);
     const iron = view.characters[1];
-    expect(iron.speakers).toEqual([{ id: s.meister, name: 'Tobias Meister', known: true }]);
-    expect(iron.works.map((w) => w.title)).toEqual(['Iron Man', 'Avengers', 'Iron Man 3']);
+    expect(iron.speakers.map((sp) => [sp.id, sp.name, sp.known])).toEqual([[s.meister, 'Tobias Meister', true]]);
+    expect(iron.speakers[0].works.map((w) => w.title)).toEqual(['Iron Man', 'Avengers', 'Iron Man 3']);
+  });
+
+  it('collection view assigns works per speaker', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Luke Triton');
+    const w2018 = await createWork(db, { type: 'spiel', title: 'Layton 2018', year: 2018 });
+    const w2009 = await createWork(db, { type: 'spiel', title: 'Layton 2009', year: 2009 });
+    await setWorkCollection(db, w2018, col);
+    await setWorkCollection(db, w2009, col);
+    await importCast(db, w2018, [credit('Luke Triton', 'Tobias Meister', 1)], null, 'https://www.synchronkartei.de/film/a');
+    await importCast(db, w2009, [credit('Luke Triton', 'Katrin Fröhlich', 1)], null, 'https://www.synchronkartei.de/film/b');
+
+    const view = (await getCollectionView(db, col))!;
+    const luke = view.characters.find((c) => c.name === 'Luke Triton')!;
+    expect(luke.speakers.map((sp) => [sp.name, sp.works.map((w) => w.title)])).toEqual([
+      ['Katrin Fröhlich', ['Layton 2009']],
+      ['Tobias Meister', ['Layton 2018']]
+    ]);
+  });
+
+  it('single speaker keeps all works', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    const view = (await getCollectionView(db, s.marvel))!;
+    const pepper = view.characters.find((c) => c.name === 'Pepper Potts')!;
+    expect(pepper.speakers).toHaveLength(1);
+    expect(pepper.speakers[0].works.map((w) => w.title)).toEqual(['Iron Man', 'Avengers', 'Iron Man 3']);
   });
 
   it('includes refs', async () => {
@@ -343,6 +372,45 @@ describe('getCollectionView', () => {
     expect(view.refs).toEqual([{ provider: 'tvdb', externalId: '42', name: 'MCU' }]);
     expect(view.works).toEqual([]);
     expect(view.characters).toEqual([]);
+  });
+});
+
+describe('compareRelease', () => {
+  const ref = (id: number, title: string, year: number | null, releaseDate: string | null): WorkRef => ({
+    id,
+    title,
+    year,
+    releaseDate,
+    type: 'film'
+  });
+
+  it('compareRelease orders by date, then year, missing last, then title', () => {
+    const items = [
+      ref(1, 'Ohne', null, null),
+      ref(2, 'Jahr 2010', 2010, null),
+      ref(3, 'Datum 2010-06', 2010, '2010-06-01'),
+      ref(4, 'B gleich', 2005, null),
+      ref(5, 'a gleich', 2005, null),
+      ref(6, 'Datum früh', 2010, '2010-02-01'),
+      ref(7, 'Ohne', null, null)
+    ];
+    expect([...items].sort(compareRelease).map((w) => w.id)).toEqual([5, 4, 2, 6, 3, 1, 7]);
+  });
+});
+
+describe('listWorks', () => {
+  it('listWorks returns newest first with collection name and seen', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Marvel');
+    const a = await createWork(db, { type: 'film', title: 'Alt', year: 2000 });
+    const b = await createWork(db, { type: 'serie', title: 'Neu', year: 1990 });
+    await setWorkCollection(db, a, col);
+    await setSeen(db, b, true);
+
+    const list = await listWorks(db);
+    expect(list.map((w) => w.title)).toEqual(['Neu', 'Alt']);
+    expect(list[0]).toMatchObject({ id: b, seen: true, collectionId: null, collectionName: null, type: 'serie' });
+    expect(list[1]).toMatchObject({ id: a, seen: false, collectionId: col, collectionName: 'Marvel', year: 2000 });
   });
 });
 

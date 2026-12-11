@@ -2,6 +2,7 @@
   import { page } from '$app/state';
   import { fetchCollectionLists, getCachedMissing, storeListMembers } from '$lib/domain/listcache';
   import {
+    compareRelease,
     getCollectionView,
     searchAll,
     type CollectionView,
@@ -23,6 +24,12 @@
   type CollectionWork = CollectionView['works'][number];
   type CollectionCharacter = CollectionView['characters'][number];
   type CharacterSpeaker = CollectionCharacter['speakers'][number];
+
+  /** Alle Werke einer Rolle (Vereinigung der Werke aller Sprecher), in Erscheinungsreihenfolge. */
+  function characterWorks(ch: CollectionCharacter) {
+    const byId = new Map(ch.speakers.flatMap((sp) => sp.works).map((w) => [w.id, w]));
+    return [...byId.values()].sort(compareRelease);
+  }
 
   const collectionId = $derived.by(() => {
     const raw = page.params.id;
@@ -783,10 +790,10 @@
                 {/if}
               </td>
               <td>
-                {#if ch.works.length === 0}
+                {#if characterWorks(ch).length === 0}
                   <span class="muted">–</span>
                 {:else}
-                  {#each ch.works as w, i (w.id)}
+                  {#each characterWorks(ch) as w, i (w.id)}
                     {#if i > 0}, {/if}<a href={`/werk/${w.id}`}>{w.title}</a
                     >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
                   {/each}

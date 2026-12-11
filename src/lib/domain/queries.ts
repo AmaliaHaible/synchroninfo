@@ -10,6 +10,7 @@ import type {
   SpeakerView,
   TypeGroups,
   WorkRef,
+  WorkListItem,
   WorkRow,
   WorkView
 } from './types';
@@ -22,6 +23,7 @@ export type {
   SearchHit,
   SpeakerView,
   TypeGroups,
+  WorkListItem,
   WorkRef,
   WorkRow,
   WorkView
@@ -45,6 +47,19 @@ function byYearDesc(a: WorkRef, b: WorkRef): number {
     return b.year - a.year;
   }
   return a.title.localeCompare(b.title);
+}
+
+/** Erscheinungsreihenfolge: Datum, sonst Jahr (als YYYY-01-01), ohne beides zuletzt; dann Titel, dann id. */
+export function compareRelease(a: WorkRef, b: WorkRef): number {
+  const key = (w: WorkRef) => w.releaseDate ?? (w.year != null ? `${String(w.year).padStart(4, '0')}-01-01` : null);
+  const ka = key(a);
+  const kb = key(b);
+  if (ka !== kb) {
+    if (ka == null) return 1;
+    if (kb == null) return -1;
+    return ka < kb ? -1 : 1;
+  }
+  return a.title.localeCompare(b.title, 'de', { sensitivity: 'base' }) || a.id - b.id;
 }
 
 // ---------- Sprecher-Seite ----------
@@ -325,11 +340,10 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
      ORDER BY s.norm_name, s.id`,
     [scope]
   );
-  const characterWorks = await db.select<WorkRef & { character_id: number }>(
-    `SELECT DISTINCT c.character_id, w.id, w.title, w.year, w.release_date AS releaseDate, w.type
+  const speakerWorks = await db.select<WorkRef & { character_id: number; speaker_id: number }>(
+    `SELECT DISTINCT c.character_id, c.speaker_id, w.id, w.title, w.year, w.release_date AS releaseDate, w.type
      FROM credit c JOIN work w ON w.id = c.work_id JOIN character ch ON ch.id = c.character_id
-     WHERE ch.scope = ? AND c.hidden = 0
-     ORDER BY w.year IS NULL, w.year, w.title COLLATE NOCASE, w.id`,
+     WHERE ch.scope = ? AND c.hidden = 0`,
     [scope]
   );
 
@@ -352,10 +366,25 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
       name: ch.name,
       speakers: speakers
         .filter((s) => s.character_id === ch.id)
-        .map((s) => ({ id: s.id, name: s.name, known: Number(s.known) === 1 })),
-      works: characterWorks
-        .filter((w) => w.character_id === ch.id)
-        .map((w) => ({ id: w.id, title: w.title, year: w.year, releaseDate: w.releaseDate, type: w.type }))
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          known: Number(s.known) === 1,
+          works: speakerWorks
+            .filter((w) => w.character_id === ch.id && w.speaker_id === s.id)
+            .map((w) => ({ id: w.id, title: w.title, year: w.year, releaseDate: w.releaseDate, type: w.type }))
+            .sort(compareRelease)
+        }))
+        .sort((a, b) => {
+          // Sprecher nach ihrem frühesten Werk, dann Name.
+          if (a.works.length === 0 || b.works.length === 0) {
+            if (a.works.length !== b.works.length) return a.works.length === 0 ? 1 : -1;
+          } else {
+            const c = compareRelease(a.works[0], b.works[0]);
+            if (c !== 0) return c;
+          }
+          return a.name.localeCompare(b.name, 'de', { sensitivity: 'base' }) || a.id - b.id;
+        })
     }))
   };
 }
@@ -427,6 +456,34 @@ export async function getDbSummary(db: Db): Promise<DbSummary> {
     speakers: Number(s?.n ?? 0),
     collections: Number(c?.n ?? 0)
   };
+}
+
+/** Alle Werke, neueste zuerst (nach id), mit Gesehen-Status und Kollektion. */
+export async function listWorks(db: Db): Promise<WorkListItem[]> {
+  const rows = await db.select<{
+    id: number;
+    title: string;
+    year: number | null;
+    release_date: string | null;
+    type: WorkKind;
+    seen: number;
+    collection_id: number | null;
+    collection_name: string | null;
+  }>(
+    `SELECT w.id, w.title, w.year, w.release_date, w.type, w.seen, w.collection_id, col.name AS collection_name
+     FROM work w LEFT JOIN collection col ON col.id = w.collection_id
+     ORDER BY w.id DESC`
+  );
+  return rows.map((w) => ({
+    id: w.id,
+    title: w.title,
+    year: w.year,
+    releaseDate: w.release_date,
+    type: w.type,
+    seen: w.seen === 1,
+    collectionId: w.collection_id,
+    collectionName: w.collection_name
+  }));
 }
 
 /** Alle vorhandenen Kollektionen, alphabetisch nach Name. */
