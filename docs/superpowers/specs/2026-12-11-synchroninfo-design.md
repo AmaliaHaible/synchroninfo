@@ -135,6 +135,9 @@ Synchronkartei listet bei manchen Werken mehrere deutsche Fassungen (z. B. Kino-
 DVD-Neusynchro) mit unterschiedlicher Besetzung. Entscheidung des Nutzers:
 
 - Alle Fassungen werden importiert; jede Besetzung trägt die Fassung als Beschriftung.
+  (Recherche 2026-12-11: Synchronkartei führt jede Fassung als eigene Seite mit Feld
+  „Version: Synchro (1977)“ – eine Fassung ist also eine weitere Quell-Zuordnung des Werks mit
+  Beschriftung.)
 - Auf der Werk-Seite kann optional „meine Fassung“ gewählt werden.
 - Ist eine Fassung gewählt, zählen auf der Sprecher-Seite nur deren Sprecher unter „Gesehen“; die
   Sprecher der anderen Fassungen erscheinen unter „Alle anderen“. Ohne Wahl zählen alle Fassungen
@@ -164,7 +167,7 @@ Nutzerdaten tragen, werden aufgeräumt.
 ## Oberfläche (Seiten)
 
 1. **Suche** (Startseite): ein Suchfeld über Sprecher, Rollen, Werke und Kollektionen in der lokalen
-   DB; tolerant gegenüber Teilwörtern (SQLite FTS).
+   DB; findet auch Wortteile, ignoriert Groß-/Kleinschreibung und Akzente.
 2. **Werk hinzufügen**: Suche über TVDB (Filme/Serien) bzw. IGDB (Spiele), Ergebnis auswählen →
    Quell-Zuordnung (automatisch oder Auswahl) → Import. Alternativ „manuell anlegen“.
 3. **Werk-Seite**: Metadaten, gesehen-Schalter, Quell-Zuordnungen (ändern, URL einfügen),
@@ -207,7 +210,8 @@ Neon überprüft (Wunsch des Nutzers).
 
 - Tauri 2, Frontend in TypeScript. *Entscheidung von Claude*: Svelte (SvelteKit mit statischem
   Adapter) als UI-Framework.
-- SQLite über `tauri-plugin-sql`, mit versionierten Migrationen; FTS5 für die Suche.
+- SQLite über `tauri-plugin-sql`, mit versionierten Migrationen. Suche über normalisierte
+  Suchspalten mit `LIKE '%…%'` (findet auch Wortteile; für eine Person schnell genug).
 - HTTP über `tauri-plugin-http`; HTML-Parsing per `DOMParser` im Webview.
 - Pro Quelle ein Modul mit klarer Schnittstelle (Suche nach Titel → Kandidaten; Werkseite →
   Besetzungsliste mit Rolle, Sprecher, Sprecher-URL, Hauptrolle, Bild).
