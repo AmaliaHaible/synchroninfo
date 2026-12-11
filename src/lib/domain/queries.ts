@@ -23,9 +23,11 @@ export type {
   WorkView
 } from './types';
 
-// Rollen-Scope 'c:<id>' bzw. 'w:<id>' an Kollektion bzw. Werk anbinden.
-const JOIN_SCOPE_COLLECTION = `LEFT JOIN collection col ON ch.scope = 'c:' || col.id`;
-const JOIN_SCOPE_WORK = `LEFT JOIN work sw ON ch.scope = 'w:' || sw.id`;
+// Rollen-Scope 'c:<id>' bzw. 'w:<id>' an Kollektion bzw. Werk anbinden (über den Primärschlüssel).
+const JOIN_SCOPE_COLLECTION = `LEFT JOIN collection col
+  ON substr(ch.scope, 1, 2) = 'c:' AND col.id = CAST(substr(ch.scope, 3) AS INTEGER)`;
+const JOIN_SCOPE_WORK = `LEFT JOIN work sw
+  ON substr(ch.scope, 1, 2) = 'w:' AND sw.id = CAST(substr(ch.scope, 3) AS INTEGER)`;
 
 function collectionOf(scope: string): number | null {
   return scope.startsWith('c:') ? Number(scope.slice(2)) : null;
@@ -75,8 +77,8 @@ function creditSeen(c: SpeakerCredit): boolean {
   );
 }
 
-/** Ein Eintrag je Rolle; Werke dedupliziert, jüngstes zuerst. */
-function buildEntries(credits: SpeakerCredit[]): RoleEntry[] {
+/** Ein Eintrag je Rolle; Werke dedupliziert, jüngstes zuerst. Fassungen nur aus Credits, die labelFrom erfüllen. */
+function buildEntries(credits: SpeakerCredit[], labelFrom: (c: SpeakerCredit) => boolean = () => true): RoleEntry[] {
   const entries = new Map<number, RoleEntry>();
   for (const c of credits) {
     let e = entries.get(c.character_id);
@@ -96,7 +98,9 @@ function buildEntries(credits: SpeakerCredit[]): RoleEntry[] {
     if (!e.works.some((w) => w.id === c.work_id)) {
       e.works.push({ id: c.work_id, title: c.title, year: c.year, type: c.type });
     }
-    if (c.version_label != null && !e.versionLabels.includes(c.version_label)) e.versionLabels.push(c.version_label);
+    if (c.version_label != null && labelFrom(c) && !e.versionLabels.includes(c.version_label)) {
+      e.versionLabels.push(c.version_label);
+    }
   }
   for (const e of entries.values()) e.works.sort(byYearDesc);
   return [...entries.values()];
@@ -118,10 +122,11 @@ function sortEntries(entries: RoleEntry[]): RoleEntry[] {
   });
 }
 
-function groupByType(credits: SpeakerCredit[]): TypeGroups {
+function groupByType(credits: SpeakerCredit[], labelFrom?: (c: SpeakerCredit) => boolean): TypeGroups {
   const groups: TypeGroups = { film: [], serie: [], spiel: [] };
   for (const type of ['film', 'serie', 'spiel'] as const) {
-    groups[type] = sortEntries(buildEntries(credits.filter((c) => c.type === type)));
+    const ofType = credits.filter((c) => c.type === type);
+    groups[type] = sortEntries(buildEntries(ofType, labelFrom));
   }
   return groups;
 }
@@ -183,7 +188,8 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
     name: speakers[0].name,
     refs,
     known: sortEntries(known),
-    seen: groupByType(rest.filter(isSeen)),
+    // Unter „Gesehen“ nur die Fassungen nennen, die tatsächlich als gesehen zählen.
+    seen: groupByType(rest.filter(isSeen), creditSeen),
     other: groupByType(rest.filter((c) => !isSeen(c)))
   };
 }

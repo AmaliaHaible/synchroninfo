@@ -207,6 +207,32 @@ describe('getSpeakerView', () => {
     expect(meister.seen.film[0].versionLabels).toEqual(['Kinofassung']);
   });
 
+  it('seen entry shows only labels of seen versions', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'film', title: 'Klassiker', year: 1980 });
+    await setSeen(db, work, true);
+    const a = await importCast(
+      db,
+      work,
+      [credit('Held', 'Tobias Meister', 1)],
+      'Kinofassung',
+      'https://www.synchronkartei.de/film/klassiker-a'
+    );
+    await importCast(
+      db,
+      work,
+      [credit('Held', 'Tobias Meister', 1)],
+      'TV-Fassung',
+      'https://www.synchronkartei.de/film/klassiker-b'
+    );
+    await setMyVersion(db, work, a);
+
+    const view = (await getSpeakerView(db, await speakerId(db, 'Tobias Meister')))!;
+    expect(summary(view.seen.film)).toEqual([{ name: 'Held', works: ['Klassiker'] }]);
+    expect(view.seen.film[0].versionLabels).toEqual(['Kinofassung']);
+    expect(view.other.film).toEqual([]);
+  });
+
   it('manual credits count as seen even with a chosen version', async () => {
     const db = await createTestDb();
     const work = await createWork(db, { type: 'film', title: 'Klassiker', year: 1980 });
@@ -355,5 +381,8 @@ describe('searchAll', () => {
     await createWork(db, { type: 'film', title: '100% Wolf' });
     await createWork(db, { type: 'film', title: '100 Wolf' });
     expect((await searchAll(db, '100%')).map((h) => h.label)).toEqual(['100% Wolf']);
+    await createWork(db, { type: 'film', title: 'a_b' });
+    await createWork(db, { type: 'film', title: 'axb' });
+    expect((await searchAll(db, 'a_b')).map((h) => h.label)).toEqual(['a_b']);
   });
 });

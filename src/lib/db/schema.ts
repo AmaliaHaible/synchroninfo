@@ -37,6 +37,12 @@ const MIGRATIONS: string[][] = [
       role_norm TEXT NOT NULL, speaker_norm TEXT NOT NULL, hidden INTEGER, speaker_id INTEGER, is_main INTEGER,
       UNIQUE (work_id, source, role_norm, speaker_norm))`,
     `CREATE TABLE IF NOT EXISTS known_role (character_id INTEGER NOT NULL, speaker_id INTEGER NOT NULL, PRIMARY KEY (character_id, speaker_id))`
+  ],
+  [
+    `CREATE INDEX IF NOT EXISTS credit_speaker ON credit (speaker_id)`,
+    `CREATE INDEX IF NOT EXISTS credit_work ON credit (work_id)`,
+    `CREATE INDEX IF NOT EXISTS credit_character ON credit (character_id)`,
+    `CREATE INDEX IF NOT EXISTS character_scope ON character (scope)`
   ]
 ];
 
