@@ -28,7 +28,9 @@ describe('schema', () => {
     const names = rows.map((r) => r.name);
     for (const t of TABLES) expect(names).toContain(t);
     expect(names).toHaveLength(16);
-    const idx = await db.select<{ name: string }>("select name from sqlite_master where type='index' and name = 'speaker_norm'");
+    const idx = await db.select<{ name: string }>(
+      "select name from sqlite_master where type='index' and name = 'speaker_norm'"
+    );
     expect(idx).toHaveLength(1);
   });
 
@@ -36,7 +38,8 @@ describe('schema', () => {
     const db = await createTestDb();
     const rows = await db.select<{ name: string }>("select name from sqlite_master where type='index'");
     const names = rows.map((r) => r.name);
-    for (const i of ['credit_speaker', 'credit_work', 'credit_character', 'character_scope']) expect(names).toContain(i);
+    for (const i of ['credit_speaker', 'credit_work', 'credit_character', 'character_scope'])
+      expect(names).toContain(i);
   });
 
   it('migration 3 adds work.release_date', async () => {
@@ -69,6 +72,11 @@ describe('schema', () => {
       ['speaker_id', 3, 1],
       ['note', 0, 1]
     ]);
+    const idx = await db.select<{ name: string }>(
+      "select name from sqlite_master where type='index' and tbl_name = 'role_note'"
+    );
+    const names = idx.map((i) => i.name);
+    for (const i of ['role_note_speaker', 'role_note_character']) expect(names).toContain(i);
   });
 
   it('migrate is idempotent', async () => {

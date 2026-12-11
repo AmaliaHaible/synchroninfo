@@ -58,7 +58,9 @@ const MIGRATIONS: string[][] = [
   // Zeitraum-Notiz des Nutzers je (Werk, Rolle, Sprecher), z. B. „Staffel 1–4“.
   [
     `CREATE TABLE IF NOT EXISTS role_note (work_id INTEGER NOT NULL, character_id INTEGER NOT NULL,
-      speaker_id INTEGER NOT NULL, note TEXT NOT NULL, PRIMARY KEY (work_id, character_id, speaker_id))`
+      speaker_id INTEGER NOT NULL, note TEXT NOT NULL, PRIMARY KEY (work_id, character_id, speaker_id))`,
+    `CREATE INDEX IF NOT EXISTS role_note_speaker ON role_note (speaker_id)`,
+    `CREATE INDEX IF NOT EXISTS role_note_character ON role_note (character_id)`
   ]
 ];
 
