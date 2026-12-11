@@ -1,5 +1,6 @@
 import type { Db } from '$lib/db/db';
 import type { SourceAdapter, SourceCandidate, SourceId } from '$lib/sources/types';
+import { parseSourceUrl } from '$lib/sources/urls';
 import { importMapping, type ImportResult } from './importer';
 import { applyCollectionChoice, assertCollectionChoice, type AddChoice } from './matching';
 import { addMapping, createWork } from './works';
@@ -14,9 +15,10 @@ export async function commitAddGame(
   candidate: SourceCandidate,
   choice: { collection: AddChoice['collection']; seen: boolean }
 ): Promise<{ workId: number; existing: boolean; results: ImportResult[] }> {
-  const dup = await db.select<{ work_id: number }>('SELECT work_id FROM source_mapping WHERE url = ? LIMIT 1', [
-    candidate.url
-  ]);
+  const parsed = parseSourceUrl(candidate.url);
+  if (!parsed.ok || parsed.source !== 'spielestimmen') throw new Error('Keine gültige Spielestimmen-URL');
+  const url = parsed.url;
+  const dup = await db.select<{ work_id: number }>('SELECT work_id FROM source_mapping WHERE url = ? LIMIT 1', [url]);
   if (dup.length > 0) return { workId: dup[0].work_id, existing: true, results: [] };
   assertCollectionChoice(choice.collection);
 
@@ -28,6 +30,6 @@ export async function commitAddGame(
   });
   // Kollektion zuerst, damit Rollen beim Import direkt im richtigen Scope landen.
   await applyCollectionChoice(db, workId, choice.collection);
-  const mappingId = await addMapping(db, workId, candidate.source, candidate.url, candidate.versionLabel);
+  const mappingId = await addMapping(db, workId, 'spielestimmen', url, candidate.versionLabel);
   return { workId, existing: false, results: [await importMapping(db, adapters, mappingId)] };
 }

@@ -84,6 +84,13 @@ describe('findAnisearchCandidates', () => {
     expect(r.candidates.map((c) => c.url)).toEqual([url('17452')]);
   });
 
+  it('does not autopick a hit of another kind', async () => {
+    const { adapter } = fakeAnisearch();
+    const r = await findAnisearchCandidates(fakeWikidata('17452'), adapter, { ...WORK, kind: 'film', tvdbKind: 'movie' });
+    expect(r.candidates.map((c) => c.url)[0]).toBe(url('17452'));
+    expect(r.autoPicked).toEqual([]);
+  });
+
   it('stops after 6 entries', async () => {
     const { adapter, relatedCalls } = fakeAnisearch();
     (adapter as { related: AnisearchAdapter['related'] }).related = async (id) => {

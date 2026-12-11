@@ -37,7 +37,8 @@ export async function findAnisearchCandidates(
       versionLabel: null
     };
     candidates.push(hit);
-    autoPicked.push(hit);
+    // Nur bei passender Art vorwählen (Schutz vor falschen Wikidata-Verknüpfungen).
+    if (info.kind === work.kind) autoPicked.push(hit);
 
     const seen = new Set([hitId]);
     const queue = [hitId];
