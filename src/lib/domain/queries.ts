@@ -123,8 +123,11 @@ export function creditDetails(
   };
 
   // Eine einzige aniSearch-Zuordnung unterscheidet nichts (Rest wäre z. B. nur „(2011)“).
+  // Spricht der Sprecher die Rolle in allen aniSearch-Staffeln des Werks, sagen die Staffeln nichts aus.
+  const aniMappings = new Set(credits.filter((c) => c.source === 'anisearch').map((c) => c.mappingId));
+  const allSeasons = aniMappings.size >= work.anisearchMappings;
   const ani = credits
-    .filter((c) => work.anisearchMappings >= 2 && c.source === 'anisearch' && c.mappingTitle != null)
+    .filter((c) => work.anisearchMappings >= 2 && !allSeasons && c.source === 'anisearch' && c.mappingTitle != null)
     .sort((a, b) => (a.mappingId ?? 0) - (b.mappingId ?? 0));
   for (const c of ani) {
     const title = c.mappingTitle!.trim();

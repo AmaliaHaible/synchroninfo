@@ -691,6 +691,11 @@ describe('creditDetails', () => {
     rawRole
   });
 
+  it('omits seasons when the speaker voices the role in every aniSearch season', () => {
+    const two = { ...aot, anisearchMappings: 2 };
+    expect(details(two, 'Eren', [ani(1, 'Attack on Titan', 'Eren'), ani(2, 'Attack on Titan: Staffel 2', 'Eren')], 1)).toEqual([]);
+  });
+
   it('strips the work title from aniSearch mapping titles, in mapping order, deduplicated', () => {
     expect(
       details(aot, 'Moblit', [
