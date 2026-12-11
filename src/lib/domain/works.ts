@@ -595,5 +595,8 @@ export async function splitSpeakerRef(db: Db, speakerRefId: number): Promise<num
     await db.execute('UPDATE credit SET speaker_id = ? WHERE id = ?', [newId, c.id]);
     await applyOverride(db, c.id);
   }
+  // Das getrennte Paar nicht gleich wieder als Sprecher-Dublette vorschlagen (Schlüssel wie in suggestions.ts).
+  const [lo, hi] = ref.speaker_id < newId ? [ref.speaker_id, newId] : [newId, ref.speaker_id];
+  await db.execute('INSERT OR IGNORE INTO dismissed_suggestion (kind, key) VALUES (?, ?)', ['speaker', `${lo}-${hi}`]);
   return newId;
 }

@@ -2,7 +2,7 @@ import type { Db } from '$lib/db/db';
 import type { SourceId } from '$lib/sources/types';
 import { sourceLabel } from '$lib/sources/urls';
 import { normName, normTitle } from '$lib/text/normalize';
-import { createCollection, setWorkCollection } from './works';
+import { createCollection, renameCharacter, setWorkCollection } from './works';
 
 /*
  * Vorschläge (Rollen zusammenführen, Sprecher-Dubletten, Kollektionen) werden bei jedem Aufruf
@@ -15,7 +15,9 @@ export type RoleSuggestion = {
   key: string;
   scope: string;
   workId: number | null;
+  workTitle: string | null;
   collectionId: number | null;
+  collectionName: string | null;
   from: { id: number; name: string };
   to: { id: number; name: string };
   speaker: { id: number; name: string };
@@ -93,7 +95,54 @@ const ROLE_FILLERS = new Set([
   'stimme',
   'voice',
   'erzahler',
-  'narrator'
+  'narrator',
+  // Allgemeine Rollen-, Berufs- und Organisationswörter
+  'jung',
+  'junger',
+  'alt',
+  'kind',
+  'mann',
+  'man',
+  'woman',
+  'girl',
+  'boy',
+  'madchen',
+  'mutter',
+  'vater',
+  'mother',
+  'father',
+  'agent',
+  'pilot',
+  'soldat',
+  'soldier',
+  'wache',
+  'wachter',
+  'wachmann',
+  'guard',
+  'offizier',
+  'officer',
+  'lieutenant',
+  'leutnant',
+  'sergeant',
+  'general',
+  'commander',
+  'kommandant',
+  'polizist',
+  'police',
+  'arzt',
+  'doctor',
+  'krankenschwester',
+  'nurse',
+  'reporter',
+  'wissenschaftler',
+  'scientist',
+  'techniker',
+  'technician',
+  'secret',
+  'service',
+  'security',
+  'shield',
+  'hydra'
 ]);
 
 function roleWords(norm: string): Set<string> {
@@ -184,6 +233,19 @@ export async function roleSuggestions(db: Db): Promise<RoleSuggestion[]> {
     return false;
   };
 
+  // Sprecher je Rolle (sichtbare Credits), um mehrfach besetzte Rollen (Umbesetzungen) zu erkennen.
+  const speakersOfChar = new Map<number, Map<number, string>>();
+  for (const r of rows) {
+    (speakersOfChar.get(r.character_id) ?? speakersOfChar.set(r.character_id, new Map()).get(r.character_id)!).set(
+      r.speaker_id,
+      r.speaker_name
+    );
+  }
+  const otherSpeakers = (c: CharInfo, speakerId: number): string[] =>
+    [...(speakersOfChar.get(c.id) ?? new Map<number, string>())]
+      .filter(([id]) => id !== speakerId)
+      .map(([, name]) => name);
+
   const out: RoleSuggestion[] = [];
   const seen = new Set<string>();
   const push = (
@@ -194,15 +256,22 @@ export async function roleSuggestions(db: Db): Promise<RoleSuggestion[]> {
   ) => {
     const key = pairKey(a.id, b.id);
     if (seen.has(key)) return;
+    let [from, to] = orient(a, b);
+    // Umbenannt wird scope-weit: eine Rolle, die auch andere Sprecher haben, wird Ziel statt Quelle;
+    // haben beide Rollen weitere Sprecher, ist der Vorschlag mehrdeutig.
+    const othersFrom = otherSpeakers(from, s.speaker.id);
+    const othersTo = otherSpeakers(to, s.speaker.id);
+    if (othersFrom.length > 0 && othersTo.length > 0) return;
+    if (othersFrom.length > 0) [from, to] = [to, from];
     seen.add(key);
-    const [from, to] = orient(a, b);
+    const affected = [...new Set([...othersFrom, ...othersTo])].sort((x, y) => x.localeCompare(y, 'de'));
     out.push({
       kind: 'role',
       key,
       ...s,
       from: { id: from.id, name: from.name },
       to: { id: to.id, name: to.name },
-      reason: reason(from, to)
+      reason: reason(from, to) + (affected.length > 0 ? ` · betrifft auch: ${affected.join(', ')}` : '')
     });
   };
 
@@ -244,7 +313,9 @@ export async function roleSuggestions(db: Db): Promise<RoleSuggestion[]> {
           {
             scope: first.scope,
             workId: first.work_id,
+            workTitle: first.title,
             collectionId: first.collection_id,
+            collectionName: first.collection_id == null ? null : (collections.get(first.collection_id) ?? null),
             speaker: { id: first.speaker_id, name: first.speaker_name }
           },
           a,
@@ -280,7 +351,14 @@ export async function roleSuggestions(db: Db): Promise<RoleSuggestion[]> {
         const b = chars.get(ids[j])!;
         if (!shareWord(a.words, b.words) || listedTogether(g.speakerId, a.id, b.id)) continue;
         push(
-          { scope: g.scope, workId: null, collectionId, speaker: { id: g.speakerId, name: g.speakerName } },
+          {
+            scope: g.scope,
+            workId: null,
+            workTitle: null,
+            collectionId,
+            collectionName: collections.get(collectionId) ?? null,
+            speaker: { id: g.speakerId, name: g.speakerName }
+          },
           a,
           b,
           (f, t) =>
@@ -290,6 +368,23 @@ export async function roleSuggestions(db: Db): Promise<RoleSuggestion[]> {
     }
   }
   return out;
+}
+
+/**
+ * Übernimmt einen Rollenvorschlag mit dem Zielnamen `name` (Standard: s.to.name). Reihenfolge: Entspricht
+ * der Zielname der Quellrolle, wird zuerst die Zielrolle dorthin geführt; sonst zuerst die Quellrolle in
+ * den Zielnamen, dann – bei anderer Schreibweise oder drittem Namen – auch die Zielrolle.
+ */
+export async function acceptRoleSuggestion(db: Db, s: RoleSuggestion, name: string): Promise<void> {
+  const target = name.trim();
+  if (target === '') throw new Error('Zielname fehlt');
+  if (normName(target) === normName(s.from.name)) {
+    await renameCharacter(db, s.to.id, target);
+    if (target !== s.from.name) await renameCharacter(db, s.from.id, target);
+  } else {
+    await renameCharacter(db, s.from.id, target);
+    if (target !== s.to.name) await renameCharacter(db, s.to.id, target);
+  }
 }
 
 // ---------- Sprecher ----------
@@ -518,12 +613,13 @@ interface SpeakerFlags {
   prominent: boolean;
 }
 
-interface Entity {
+interface Target {
   type: 'work' | 'collection';
   id: number;
   name: string;
   words: Map<string, string>;
-  speakers: Map<number, SpeakerFlags>;
+  /** Werke, gegen die einzeln bewertet wird (Werk selbst bzw. Mitglieder der Kollektion). */
+  members: number[];
 }
 
 /** Sprecher mit Hauptrolle oder unter den ersten so vielen sichtbaren Credits eines Werks gelten als prominent. */
@@ -534,8 +630,10 @@ const MAX_PER_WORK = 3;
 
 /**
  * Werke ohne Kollektion, die zu einer bestehenden Kollektion oder einem anderen Werk ohne Kollektion
- * passen: ≥ 2 prominente gemeinsame Sprecher oder gemeinsames Titelwort + ≥ 1 gemeinsamer Sprecher.
- * Titelwörter einer Kollektion stammen aus ihrem Namen. Höchstens 3 Vorschläge je Werk (beste zuerst).
+ * passen: ≥ 2 gemeinsame Sprecher, die in beiden Werken prominent sind, oder gemeinsames Titelwort +
+ * ≥ 1 gemeinsamer Sprecher. Eine Kollektion wird je Mitgliedswerk bewertet (bestes Mitglied zählt);
+ * ihre Titelwörter stammen aus ihrem Namen. Verworfene Vorschläge entfallen vor der Obergrenze von
+ * 3 Vorschlägen je Werk (beste zuerst).
  */
 export async function collectionSuggestions(db: Db): Promise<CollectionSuggestion[]> {
   const works = await db.select<{ id: number; title: string; collection_id: number | null }>(
@@ -552,28 +650,27 @@ export async function collectionSuggestions(db: Db): Promise<CollectionSuggestio
       )
     ).map((s) => [s.id, s.name])
   );
+  const dismissed = new Set(
+    (await db.select<{ key: string }>("SELECT key FROM dismissed_suggestion WHERE kind = 'collection'")).map(
+      (d) => d.key
+    )
+  );
 
-  const entities = new Map<string, Entity>();
+  const collectionOf = new Map(works.map((w) => [w.id, w.collection_id]));
+  const targets = new Map<string, Target>();
   for (const c of collections) {
-    entities.set(`c${c.id}`, {
-      type: 'collection',
-      id: c.id,
-      name: c.name,
-      words: titleWords(c.name),
-      speakers: new Map()
-    });
+    targets.set(`c${c.id}`, { type: 'collection', id: c.id, name: c.name, words: titleWords(c.name), members: [] });
   }
-  const entityOfWork = new Map<number, Entity>();
   for (const w of works) {
-    let e: Entity | undefined;
     if (w.collection_id == null) {
-      e = { type: 'work', id: w.id, name: w.title, words: titleWords(w.title), speakers: new Map() };
-      entities.set(`w${w.id}`, e);
+      targets.set(`w${w.id}`, { type: 'work', id: w.id, name: w.title, words: titleWords(w.title), members: [w.id] });
     } else {
-      e = entities.get(`c${w.collection_id}`);
+      targets.get(`c${w.collection_id}`)?.members.push(w.id);
     }
-    if (e) entityOfWork.set(w.id, e);
   }
+
+  // Sprecher je Werk mit Hauptrolle/Prominenz in genau diesem Werk.
+  const speakersOf = new Map<number, Map<number, SpeakerFlags>>();
   const worksOfSpeaker = new Map<number, Set<number>>();
   let currentWork = -1;
   let rank = 0;
@@ -584,46 +681,55 @@ export async function collectionSuggestions(db: Db): Promise<CollectionSuggestio
     }
     rank++;
     (worksOfSpeaker.get(c.speaker_id) ?? worksOfSpeaker.set(c.speaker_id, new Set()).get(c.speaker_id)!).add(c.work_id);
-    const e = entityOfWork.get(c.work_id);
-    if (!e) continue;
+    const sp = speakersOf.get(c.work_id) ?? speakersOf.set(c.work_id, new Map()).get(c.work_id)!;
     const main = Number(c.is_main) === 1;
-    const f = e.speakers.get(c.speaker_id) ?? { main: false, prominent: false };
+    const f = sp.get(c.speaker_id) ?? { main: false, prominent: false };
     f.main ||= main;
     f.prominent ||= main || rank <= PROMINENT_POSITIONS;
-    e.speakers.set(c.speaker_id, f);
+    sp.set(c.speaker_id, f);
   }
+  const noSpeakers = new Map<number, SpeakerFlags>();
 
   // Kandidatenpaare nur über gemeinsame Sprecher (jede Bedingung verlangt mindestens einen),
   // ohne sehr häufige Sprecher (sonst quadratisch viele Paare).
-  const bySpeaker = new Map<number, Entity[]>();
-  for (const e of entities.values()) {
-    for (const sp of e.speakers.keys()) {
-      if ((worksOfSpeaker.get(sp)?.size ?? 0) > MAX_WORKS_FOR_PAIRING) continue;
-      (bySpeaker.get(sp) ?? bySpeaker.set(sp, []).get(sp)!).push(e);
-    }
-  }
-  const candidates = new Map<string, { work: Entity; target: Entity }>();
-  for (const list of bySpeaker.values()) {
+  const candidates = new Map<string, { work: Target; target: Target }>();
+  for (const ws of worksOfSpeaker.values()) {
+    if (ws.size > MAX_WORKS_FOR_PAIRING) continue;
+    const list = [...ws];
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
         let [x, y] = [list[i], list[j]];
-        if (x.type === 'collection' && y.type === 'collection') continue;
-        if (x.type === 'collection' || (y.type === 'work' && y.id < x.id)) [x, y] = [y, x];
-        const key = y.type === 'collection' ? `w${x.id}-c${y.id}` : `w${x.id}-w${y.id}`;
-        if (!candidates.has(key)) candidates.set(key, { work: x, target: y });
+        if (collectionOf.get(x) != null && collectionOf.get(y) != null) continue;
+        if (collectionOf.get(x) != null || (collectionOf.get(y) == null && y < x)) [x, y] = [y, x];
+        const cy = collectionOf.get(y);
+        const key = cy != null ? `w${x}-c${cy}` : `w${x}-w${y}`;
+        if (candidates.has(key) || dismissed.has(key)) continue;
+        const work = targets.get(`w${x}`);
+        const target = targets.get(cy != null ? `c${cy}` : `w${y}`);
+        if (work && target) candidates.set(key, { work, target });
       }
     }
   }
 
+  const better = (a: [number, number], b: [number, number]) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
   const scored: { s: CollectionSuggestion; score: [number, number, number] }[] = [];
   for (const [key, { work, target }] of candidates) {
-    const shared: { id: number; name: string; main: boolean }[] = [];
-    let prominent = 0;
-    for (const [sp, f] of work.speakers) {
-      const g = target.speakers.get(sp);
-      if (!g) continue;
-      if (f.prominent || g.prominent) prominent++;
-      shared.push({ id: sp, name: speakerNames.get(sp) ?? '', main: f.main && g.main });
+    const mine = speakersOf.get(work.id) ?? noSpeakers;
+    // Bestes Mitglied: [in beiden prominent, gemeinsam gesamt].
+    let best: [number, number] = [0, 0];
+    // Gemeinsame Sprecher über alle Mitglieder (nur für die Begründung); main = Hauptrolle auf beiden Seiten.
+    const union = new Map<number, boolean>();
+    for (const m of target.members) {
+      const theirs = speakersOf.get(m) ?? noSpeakers;
+      const cur: [number, number] = [0, 0];
+      for (const [sp, f] of mine) {
+        const g = theirs.get(sp);
+        if (!g) continue;
+        cur[1]++;
+        if (f.prominent && g.prominent) cur[0]++;
+        union.set(sp, (union.get(sp) ?? false) || (f.main && g.main));
+      }
+      if (better(cur, best)) best = cur;
     }
     let sharedWord: string | null = null;
     for (const [n, original] of work.words) {
@@ -632,7 +738,8 @@ export async function collectionSuggestions(db: Db): Promise<CollectionSuggestio
         break;
       }
     }
-    if (prominent < 2 && !(sharedWord != null && shared.length >= 1)) continue;
+    if (best[0] < 2 && !(sharedWord != null && union.size >= 1)) continue;
+    const shared = [...union].map(([id, main]) => ({ id, name: speakerNames.get(id) ?? '', main }));
     shared.sort((a, b) => Number(b.main) - Number(a.main) || a.name.localeCompare(b.name, 'de'));
     const suggestedName =
       target.type === 'collection'
@@ -642,7 +749,7 @@ export async function collectionSuggestions(db: Db): Promise<CollectionSuggestio
     if (sharedWord != null) parts.push(`gemeinsames Wort ‚${sharedWord}‘`);
     parts.push(`gemeinsame Sprecher: ${shared.map((s) => (s.main ? `${s.name} (Hauptrolle)` : s.name)).join(', ')}`);
     scored.push({
-      score: [prominent, sharedWord != null ? 1 : 0, shared.length],
+      score: [sharedWord != null ? 1 : 0, best[0], best[1]],
       s: {
         kind: 'collection',
         key,

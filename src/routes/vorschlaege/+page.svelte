@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     acceptCollectionSuggestion,
+    acceptRoleSuggestion,
     dismissSuggestion,
     listSuggestions,
     type CollectionSuggestion,
@@ -8,10 +9,9 @@
     type SpeakerSuggestion,
     type Suggestion
   } from '$lib/domain/suggestions';
-  import { mergeSpeakers, renameCharacter } from '$lib/domain/works';
+  import { mergeSpeakers } from '$lib/domain/works';
   import { errorMessage } from '$lib/errors';
   import { getServices, serialize } from '$lib/services';
-  import { normName } from '$lib/text/normalize';
 
   type SectionKey = 'role' | 'speaker' | 'collection';
 
@@ -180,23 +180,9 @@
     busyRowId = rid;
     busyAction = 'accept';
     try {
-      const targetNorm = normName(trimmed);
-      const fromNorm = normName(s.from.name);
       await serialize(async () => {
         const { db } = await getServices();
-        if (targetNorm === fromNorm) {
-          // Ziel entspricht der Quellrolle: zuerst die andere Rolle dorthin zusammenführen.
-          await renameCharacter(db, s.to.id, trimmed);
-          if (trimmed !== s.from.name) {
-            await renameCharacter(db, s.from.id, trimmed);
-          }
-        } else {
-          await renameCharacter(db, s.from.id, trimmed);
-          if (trimmed !== s.to.name) {
-            // Geänderter Zielname oder andere Schreibweise: auch die zweite Rolle anpassen.
-            await renameCharacter(db, s.to.id, trimmed);
-          }
-        }
+        await acceptRoleSuggestion(db, s, trimmed);
       });
       feedback = {
         text: `Rollen „${s.from.name}“ und „${s.to.name}“ als „${trimmed}“ zusammengeführt.`,
@@ -471,11 +457,11 @@
                         <a href={`/sprecher/${s.speaker.id}`}>{s.speaker.name}</a>
                         {#if s.workId != null}
                           <span class="sep" aria-hidden="true">·</span>
-                          <a href={`/werk/${s.workId}`}>Werk</a>
+                          <a href={`/werk/${s.workId}`}>{s.workTitle ?? 'Werk'}</a>
                         {/if}
                         {#if s.collectionId != null}
                           <span class="sep" aria-hidden="true">·</span>
-                          <a href={`/kollektion/${s.collectionId}`}>Kollektion</a>
+                          <a href={`/kollektion/${s.collectionId}`}>{s.collectionName ?? 'Kollektion'}</a>
                         {/if}
                       </span>
                     </div>

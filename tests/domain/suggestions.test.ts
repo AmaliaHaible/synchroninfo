@@ -3,7 +3,9 @@ import type { Db } from '$lib/db/db';
 import { importMapping } from '$lib/domain/importer';
 import {
   acceptCollectionSuggestion,
+  acceptRoleSuggestion,
   collectionSuggestions,
+  type RoleSuggestion,
   countSuggestions,
   dismissSuggestion,
   listSuggestions,
@@ -73,6 +75,28 @@ async function importSource(
 async function speakerId(db: Db, name: string): Promise<number> {
   const rows = await db.select<{ id: number }>('SELECT id FROM speaker WHERE name = ?', [name]);
   return rows[0].id;
+}
+
+/** Sichtbare Rollennamen eines Sprechers in einem Werk (sortiert). */
+async function rolesOf(db: Db, workId: number, speakerName: string): Promise<string[]> {
+  const rows = await db.select<{ name: string }>(
+    `SELECT DISTINCT ch.name FROM credit c JOIN character ch ON ch.id = c.character_id JOIN speaker s ON s.id = c.speaker_id
+     WHERE c.work_id = ? AND s.name = ? AND c.hidden = 0 ORDER BY ch.name`,
+    [workId, speakerName]
+  );
+  return rows.map((r) => r.name);
+}
+
+/** Werk mit Besetzung aus [Sprecher, Position]-Paaren (Rollen R1, R2, …). */
+async function workWith(db: Db, title: string, cast: [string, number][]): Promise<number> {
+  const w = await createWork(db, { type: 'serie', title });
+  await importSource(
+    db,
+    'synchronkartei',
+    w,
+    cast.map(([name, pos], i) => sk(`R${i}`, name, pos))
+  );
+  return w;
 }
 
 describe('roleSuggestions', () => {
@@ -146,6 +170,125 @@ describe('roleSuggestions', () => {
     await importSource(db, 'synchronkartei', a, [sk('Hershel Layton', 'Mario Hassert', 1)]);
     await importSource(db, 'synchronkartei', b, [sk('Professor Layton', 'Mario Hassert', 1)]);
     expect(await roleSuggestions(db)).toEqual([]);
+  });
+
+  it('carries work title and collection name', async () => {
+    const db = await createTestDb();
+    const w = await createWork(db, { type: 'serie', title: 'Frieren' });
+    await importSource(db, 'synchronkartei', w, [sk('Ernest', 'Alexander Merbeth', 1)]);
+    await importSource(db, 'anisearch', w, [ani('Ernest Drowrig', 'Alexander Merbeth', 1)]);
+    const coll = await createCollection(db, 'Layton');
+    const a = await createWork(db, { type: 'spiel', title: 'A' });
+    const b = await createWork(db, { type: 'spiel', title: 'B' });
+    await setWorkCollection(db, a, coll);
+    await setWorkCollection(db, b, coll);
+    await importSource(db, 'synchronkartei', a, [sk('Hershel Layton', 'Mario Hassert', 1)]);
+    await importSource(db, 'synchronkartei', b, [sk('Professor Layton', 'Mario Hassert', 1)]);
+    const s = await roleSuggestions(db);
+    expect(s.map((x) => [x.workTitle, x.collectionName])).toEqual([
+      ['Frieren', null],
+      [null, 'Layton']
+    ]);
+  });
+
+  it('generic role words alone are no match within a collection', async () => {
+    const db = await createTestDb();
+    const coll = await createCollection(db, 'MCU');
+    const a = await createWork(db, { type: 'film', title: 'A' });
+    const b = await createWork(db, { type: 'film', title: 'B' });
+    await setWorkCollection(db, a, coll);
+    await setWorkCollection(db, b, coll);
+    await importSource(db, 'synchronkartei', a, [
+      sk('SHIELD-Pilot', 'Andreas Hosang', 1),
+      sk('Secret Service Agent', 'Klaus Lochthove', 2),
+      sk('Junger Soldat', 'Peter Müller', 3)
+    ]);
+    await importSource(db, 'synchronkartei', b, [
+      sk('SHIELD-Lieutenant', 'Andreas Hosang', 1),
+      sk('Agent Jasper Sitwell', 'Klaus Lochthove', 2),
+      sk('Alter Soldat', 'Peter Müller', 3)
+    ]);
+    expect(await roleSuggestions(db)).toEqual([]);
+  });
+
+  it('recast role: the role shared by several speakers becomes the target', async () => {
+    const db = await createTestDb();
+    const w = await createWork(db, { type: 'serie', title: 'Attack on Titan' });
+    await importSource(db, 'synchronkartei', w, [
+      sk('Moblit (1. Stimme)', 'Christopher Kohn', 1),
+      sk('Moblit (2. Stimme)', 'Johannes Walenta', 2)
+    ]);
+    await importSource(db, 'anisearch', w, [
+      ani('Moblit', 'Christopher Kohn', 1),
+      ani('Moblit', 'Johannes Walenta', 2)
+    ]);
+    const s = await roleSuggestions(db);
+    expect(s.map((x) => [x.speaker.name, x.from.name, x.to.name])).toEqual([
+      ['Christopher Kohn', 'Moblit (1. Stimme)', 'Moblit'],
+      ['Johannes Walenta', 'Moblit (2. Stimme)', 'Moblit']
+    ]);
+    expect(s[0].reason).toContain('betrifft auch: Johannes Walenta');
+
+    await acceptRoleSuggestion(db, s[0], s[0].to.name);
+    expect(await rolesOf(db, w, 'Christopher Kohn')).toEqual(['Moblit']);
+    expect(await rolesOf(db, w, 'Johannes Walenta')).toEqual(['Moblit', 'Moblit (2. Stimme)']);
+  });
+
+  it('skips a pair when both roles are shared by other speakers', async () => {
+    const db = await createTestDb();
+    const w = await createWork(db, { type: 'serie', title: 'Attack on Titan' });
+    await importSource(db, 'synchronkartei', w, [
+      sk('Moblit Berner', 'Christopher Kohn', 1),
+      sk('Moblit Berner', 'Johannes Walenta', 2)
+    ]);
+    await importSource(db, 'anisearch', w, [
+      ani('Moblit', 'Christopher Kohn', 1),
+      ani('Moblit', 'Johannes Walenta', 2)
+    ]);
+    expect(await roleSuggestions(db)).toEqual([]);
+  });
+
+  describe('acceptRoleSuggestion', () => {
+    async function frieren(): Promise<{ db: Db; w: number; s: RoleSuggestion }> {
+      const db = await createTestDb();
+      const w = await createWork(db, { type: 'serie', title: 'Frieren' });
+      await importSource(db, 'synchronkartei', w, [sk('Ernest', 'Alexander Merbeth', 1)]);
+      await importSource(db, 'anisearch', w, [ani('Ernest Drowrig', 'Alexander Merbeth', 1)]);
+      const [s] = await roleSuggestions(db);
+      return { db, w, s };
+    }
+
+    it('default target merges into the target role', async () => {
+      const { db, w, s } = await frieren();
+      await acceptRoleSuggestion(db, s, 'Ernest Drowrig');
+      expect(await rolesOf(db, w, 'Alexander Merbeth')).toEqual(['Ernest Drowrig']);
+      expect(await roleSuggestions(db)).toEqual([]);
+    });
+
+    it('case-only change of the target spelling', async () => {
+      const { db, w, s } = await frieren();
+      await acceptRoleSuggestion(db, s, ' Ernest DROWRIG ');
+      expect(await rolesOf(db, w, 'Alexander Merbeth')).toEqual(['Ernest DROWRIG']);
+    });
+
+    it('target = the source role name keeps the source role', async () => {
+      const { db, w, s } = await frieren();
+      await acceptRoleSuggestion(db, s, 'Ernest');
+      expect(await rolesOf(db, w, 'Alexander Merbeth')).toEqual(['Ernest']);
+      expect(await roleSuggestions(db)).toEqual([]);
+    });
+
+    it('third name renames both roles', async () => {
+      const { db, w, s } = await frieren();
+      await acceptRoleSuggestion(db, s, 'Ernest der Magier');
+      expect(await rolesOf(db, w, 'Alexander Merbeth')).toEqual(['Ernest der Magier']);
+    });
+
+    it('blank name throws before writing', async () => {
+      const { db, s } = await frieren();
+      await expect(acceptRoleSuggestion(db, s, '  ')).rejects.toThrow();
+      expect(await db.select('SELECT * FROM rename_rule')).toEqual([]);
+    });
   });
 
   it('accepting via renameCharacter makes the suggestion disappear', async () => {
@@ -302,24 +445,131 @@ describe('collectionSuggestions', () => {
     expect(await collectionSuggestions(db)).toEqual([]);
   });
 
-  it('needs prominent speakers for a match without a shared word', async () => {
+  it('needs speakers prominent in both works for a match without a shared word', async () => {
     const db = await createTestDb();
     const extras = (n: number, from: number) =>
       Array.from({ length: n }, (_, i) => sk(`R${i}`, `Person ${from + i}`, i + 1));
     const a = await createWork(db, { type: 'film', title: 'Alpha' });
     const b = await createWork(db, { type: 'film', title: 'Beta' });
-    // Beide gemeinsamen Sprecher stehen in beiden Werken erst ab Position 9, ohne Hauptrolle.
-    await importSource(db, 'synchronkartei', a, [
-      ...extras(8, 0),
-      sk('X', 'Tobias Meister', 9),
-      sk('Y', 'Katrin Fröhlich', 10)
-    ]);
+    // Beide gemeinsamen Sprecher: in Alpha vorn, in Beta erst ab Position 9, ohne Hauptrolle.
+    await importSource(db, 'synchronkartei', a, [sk('X', 'Tobias Meister', 1), sk('Y', 'Katrin Fröhlich', 2)]);
     await importSource(db, 'synchronkartei', b, [
       ...extras(8, 100),
       sk('Z', 'Tobias Meister', 9),
       sk('W', 'Katrin Fröhlich', 10)
     ]);
     expect(await collectionSuggestions(db)).toEqual([]);
+  });
+
+  it('two anime sharing many speakers mostly in bit parts are no match', async () => {
+    const db = await createTestDb();
+    const lead = (p: string, n: number) => Array.from({ length: n }, (_, i): [string, number] => [`${p} ${i}`, i + 1]);
+    const shared = Array.from({ length: 12 }, (_, i) => `Berlin ${i}`);
+    // Berlin 0 vorn in beiden, Berlin 1–2 nur in Evangelion vorn, Berlin 3–4 nur in Oshi no Ko vorn, Rest Nebenrollen.
+    await workWith(db, 'Neon Genesis Evangelion', [
+      ['Berlin 0', 1],
+      ['Berlin 1', 2],
+      ['Berlin 2', 3],
+      ...lead('Eva', 5).map(([n, p]): [string, number] => [n, p + 3]),
+      ...shared.slice(3).map((n, i): [string, number] => [n, 20 + i])
+    ]);
+    await workWith(db, 'Oshi no Ko', [
+      ['Berlin 0', 1],
+      ['Berlin 3', 2],
+      ['Berlin 4', 3],
+      ...lead('Oshi', 5).map(([n, p]): [string, number] => [n, p + 3]),
+      ['Berlin 1', 20],
+      ['Berlin 2', 21],
+      ...shared.slice(5).map((n, i): [string, number] => [n, 30 + i])
+    ]);
+    expect(await collectionSuggestions(db)).toEqual([]);
+  });
+
+  it('scores a collection per member work, not against the union', async () => {
+    const db = await createTestDb();
+    const coll = await createCollection(db, 'Reihe');
+    const m1 = await workWith(db, 'Eins', [['Anna Arm', 1]]);
+    const m2 = await workWith(db, 'Zwei', [['Bert Bein', 1]]);
+    await setWorkCollection(db, m1, coll);
+    await setWorkCollection(db, m2, coll);
+    // Je ein prominenter gemeinsamer Sprecher pro Mitglied: kein Vorschlag.
+    await workWith(db, 'Alpha', [
+      ['Anna Arm', 1],
+      ['Bert Bein', 2]
+    ]);
+    expect(await collectionSuggestions(db)).toEqual([]);
+  });
+
+  it('suggests a collection when one member shares 2 prominent speakers; reason lists the union', async () => {
+    const db = await createTestDb();
+    const coll = await createCollection(db, 'Reihe');
+    const m1 = await workWith(db, 'Eins', [
+      ['Anna Arm', 1],
+      ['Carl Copf', 2]
+    ]);
+    const m2 = await workWith(db, 'Zwei', [['Bert Bein', 1]]);
+    await setWorkCollection(db, m1, coll);
+    await setWorkCollection(db, m2, coll);
+    const x = await workWith(db, 'Alpha', [
+      ['Anna Arm', 1],
+      ['Bert Bein', 2],
+      ['Carl Copf', 3]
+    ]);
+    const s = await collectionSuggestions(db);
+    expect(s.map((v) => v.key)).toEqual([`w${x}-c${coll}`]);
+    expect(s[0].sharedSpeakers.map((v) => v.name)).toEqual(['Anna Arm', 'Bert Bein', 'Carl Copf']);
+  });
+
+  it('a shared title word ranks before more shared speakers under the cap', async () => {
+    const db = await createTestDb();
+    const x = await workWith(db, 'Ghibli Alpha', [
+      ['S1', 1],
+      ['S2', 2],
+      ['S3', 3],
+      ['S4', 4],
+      ['S5', 5],
+      ['S6', 6],
+      ['F7', 7],
+      ['F8', 8],
+      ['S9', 9]
+    ]);
+    for (const [title, a, b] of [
+      ['Beta', 'S1', 'S2'],
+      ['Gamma', 'S3', 'S4'],
+      ['Delta', 'S5', 'S6']
+    ]) {
+      await workWith(db, title, [
+        [a, 1],
+        [b, 2]
+      ]);
+    }
+    const g = await workWith(db, 'Ghibli Omega', [['S9', 1]]);
+    const s = await collectionSuggestions(db);
+    expect(s).toHaveLength(3);
+    expect(s.map((v) => v.key)).toContain(`w${x}-w${g}`);
+  });
+
+  it('dismissed suggestions do not count against the cap', async () => {
+    const db = await createTestDb();
+    // Alpha teilt mit vier Werken je 2 prominente Sprecher; davon passen nur 3 unter die Obergrenze.
+    await workWith(
+      db,
+      'Alpha',
+      Array.from({ length: 8 }, (_, i): [string, number] => [`S${i}`, i + 1])
+    );
+    for (const [i, title] of ['Beta', 'Gamma', 'Delta', 'Epsilon'].entries()) {
+      await workWith(db, title, [
+        [`S${2 * i}`, 1],
+        [`S${2 * i + 1}`, 2]
+      ]);
+    }
+    const before = await collectionSuggestions(db);
+    expect(before).toHaveLength(3);
+    await dismissSuggestion(db, 'collection', before[0].key);
+    const after = await collectionSuggestions(db);
+    expect(after).toHaveLength(3);
+    expect(after.map((v) => v.key)).not.toContain(before[0].key);
+    expect((await listSuggestions(db)).filter((v) => v.kind === 'collection')).toHaveLength(3);
   });
 
   it('collection title words come only from the collection name', async () => {

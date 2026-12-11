@@ -560,6 +560,10 @@ describe('speakers', () => {
     expect((await credits(db, b))[0].speaker_id).toBe(split);
     expect((await credits(db, a.workId))[0].speaker_id).toBe(original);
     expect(await db.select('SELECT speaker_id FROM known_role')).toEqual([{ speaker_id: original }]);
+    // Das getrennte Paar wird nicht gleich wieder als Dublette vorgeschlagen.
+    expect(await db.select('SELECT kind, key FROM dismissed_suggestion')).toEqual([
+      { kind: 'speaker', key: `${Math.min(original, split)}-${Math.max(original, split)}` }
+    ]);
 
     await refreshWork(db, all, a.workId);
     await refreshWork(db, all, b);
