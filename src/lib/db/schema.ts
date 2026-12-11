@@ -53,7 +53,8 @@ const MIGRATIONS: string[][] = [
       image_url TEXT, release_date TEXT, position INTEGER NOT NULL,
       PRIMARY KEY (list_id, kind, external_id))`
   ],
-  [`ALTER TABLE source_mapping ADD COLUMN title TEXT`]
+  [`ALTER TABLE source_mapping ADD COLUMN title TEXT`],
+  [`CREATE TABLE IF NOT EXISTS dismissed_suggestion (kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (kind, key))`]
 ];
 
 /** Bringt die Datenbank auf den aktuellen Schemastand; idempotent. */
