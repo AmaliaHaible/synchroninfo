@@ -358,6 +358,10 @@
       if (results.length === 0 && filledReleaseDate) {
         statusKind = 'success';
         statusMessage = 'Erscheinungsdatum über TVDB ergänzt.';
+      } else if (results.length === 0 && !hadReleaseDate) {
+        statusKind = 'notice';
+        statusMessage =
+          'Kein Erscheinungsdatum von TVDB erhalten (TVDB-API-Key in den Einstellungen und Verbindung prüfen).';
       } else {
         const summary = summarizeRefresh(results);
         statusKind = summary.kind;
@@ -1590,6 +1594,10 @@
   button.icon-known.is-active {
     color: var(--star-known);
     opacity: 1;
+  }
+
+  button.icon-btn.is-active:disabled {
+    opacity: 0.35;
   }
 
   button.icon-known:hover:not(:disabled) {
