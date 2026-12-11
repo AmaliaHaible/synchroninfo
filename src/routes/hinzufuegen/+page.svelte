@@ -895,6 +895,12 @@
                 </div>
               {/if}
 
+              {#if plan.listsError}
+                <p class="muted small">
+                  TVDB-Listen konnten nicht geladen werden: {plan.listsError}
+                </p>
+              {/if}
+
               {#each plan.collectionOptions as list (list.externalId)}
                 <label class="radio-row">
                   <input

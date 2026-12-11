@@ -1,5 +1,6 @@
 import type { Db } from '$lib/db/db';
 import type { SourceAdapter, SourceId, SourceWorkPage } from '$lib/sources/types';
+import { errorMessage } from '$lib/errors';
 import { normName } from '$lib/text/normalize';
 import { resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
 
@@ -24,10 +25,6 @@ export const EMPTY_IMPORT_ERROR = 'Keine Besetzung gefunden – Seitenstruktur g
 /** Schlüssel, über den ein Override am Rohtupel eines gescrapten Credits hängt. */
 export function overrideKey(rawRole: string, rawSpeaker: string): { roleNorm: string; speakerNorm: string } {
   return { roleNorm: normName(rawRole), speakerNorm: normName(rawSpeaker) };
-}
-
-function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 async function fail(db: Db, mappingId: number, error: string): Promise<ImportResult> {
@@ -56,7 +53,7 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
     if (!adapter) throw new Error(`Keine Quelle „${mapping.source}“ verfügbar`);
     page = await adapter.fetchWork(mapping.url);
   } catch (e) {
-    return fail(db, mappingId, message(e));
+    return await fail(db, mappingId, errorMessage(e));
   }
 
   let gen = 0;
@@ -67,7 +64,7 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
       [mappingId]
     );
     // Eine leere Seite bei bisher vorhandener Besetzung ist eher ein Parserproblem als eine echte Änderung.
-    if (page.credits.length === 0 && Number(existing[0].n) > 0) return fail(db, mappingId, EMPTY_IMPORT_ERROR);
+    if (page.credits.length === 0 && Number(existing[0].n) > 0) return await fail(db, mappingId, EMPTY_IMPORT_ERROR);
     gen = Number(existing[0].gen) + 1;
 
     const scope = scopeOf({ id: mapping.work_id, collection_id: mapping.collection_id });
@@ -112,7 +109,7 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
     await cleanupOrphans(db);
     return { mappingId, credits: page.credits.length, error: null };
   } catch (e) {
-    const error = message(e);
+    const error = errorMessage(e);
     try {
       // Halb eingefügte neue Generation verwerfen, solange die alte noch vollständig da ist.
       if (gen > 0 && !oldDeleted) {
