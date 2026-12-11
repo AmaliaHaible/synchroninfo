@@ -190,7 +190,7 @@ Nutzerdaten tragen, werden aufgeräumt.
    3. **Alle anderen**: restliche Werke, ebenso nach Typ gruppiert.
    Innerhalb einer Kollektion erscheint eine Rolle einmal, mit den zugehörigen Werken.
    Gezeigt wird nur, was in der lokalen DB ist.
-6. **Vorschläge**: offene Vorschläge (Kollektionen, Sprecher-Dubletten) annehmen/ablehnen.
+6. **Vorschläge**: offene Vorschläge (Rollen mit abweichenden Namen, Sprecher-Dubletten, Kollektionen) annehmen/ablehnen; Regeln in `2026-12-11-synchroninfo-paket-b2-design.md`. Auf der Werk-Seite lässt sich zudem der Sprecher einer Besetzungszeile korrigieren.
 7. **Einstellungen**: TVDB-API-Key, IGDB-Client-ID/Secret, Speicherort der DB.
 
 ```
