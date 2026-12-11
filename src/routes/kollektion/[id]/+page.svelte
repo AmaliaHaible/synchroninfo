@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import Icon from '$lib/components/Icon.svelte';
   import { fetchCollectionLists, getCachedMissing, storeListMembers } from '$lib/domain/listcache';
   import {
     compareRelease,
@@ -24,11 +25,48 @@
   type CollectionWork = CollectionView['works'][number];
   type CollectionCharacter = CollectionView['characters'][number];
   type CharacterSpeaker = CollectionCharacter['speakers'][number];
+  type WorkSort = 'release' | 'title';
 
-  /** Alle Werke einer Rolle (Vereinigung der Werke aller Sprecher), in Erscheinungsreihenfolge. */
-  function characterWorks(ch: CollectionCharacter) {
-    const byId = new Map(ch.speakers.flatMap((sp) => sp.works).map((w) => [w.id, w]));
-    return [...byId.values()].sort(compareRelease);
+  const WORK_SORT_STORAGE_KEY = 'synchroninfo.collection.workSort';
+
+  const dateFormatter = new Intl.DateTimeFormat('de-DE', {
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  });
+
+  function readSavedWorkSort(): WorkSort {
+    try {
+      const raw = localStorage.getItem(WORK_SORT_STORAGE_KEY);
+      if (raw === 'title' || raw === 'release') return raw;
+    } catch {
+      // localStorage nicht verfügbar
+    }
+    return 'release';
+  }
+
+  function saveWorkSort(mode: WorkSort): void {
+    try {
+      localStorage.setItem(WORK_SORT_STORAGE_KEY, mode);
+    } catch {
+      // ignorieren
+    }
+  }
+
+  function compareTitle(a: CollectionWork, b: CollectionWork): number {
+    return a.title.localeCompare(b.title, 'de', { sensitivity: 'base' }) || compareRelease(a, b);
+  }
+
+  function formatDateTime(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return dateFormatter.format(d);
+  }
+
+  function formatReleaseDate(iso: string | null): string | null {
+    if (!iso) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (!match) return iso;
+    return `${match[3]}.${match[2]}.${match[1]}`;
   }
 
   const collectionId = $derived.by(() => {
@@ -49,7 +87,8 @@
   let savingName = $state(false);
   let nameError = $state<string | null>(null);
 
-  // Werk-Aktionen
+  // Werk-Sortierung & Aktionen
+  let workSort = $state<WorkSort>(readSavedWorkSort());
   let busySeenWorkId = $state<number | null>(null);
   let busyRemoveWorkId = $state<number | null>(null);
 
@@ -61,9 +100,12 @@
   let addingWorkId = $state<number | null>(null);
 
   // Noch nicht importiert (TVDB)
+  let cachedMissing = $state<MetaHit[]>([]);
+  let missingFetchedAt = $state<string | null>(null);
+  let missingComplete = $state(false);
   let missingLoading = $state(false);
-  let missingChecked = $state(false);
-  let missingItems = $state<MetaHit[]>([]);
+  let missingProgress = $state<{ done: number; total: number } | null>(null);
+  let liveMissing = $state<MetaHit[]>([]);
   let missingError = $state<string | null>(null);
   let missingApiKey = $state(false);
 
@@ -75,10 +117,16 @@
   let renameCharError = $state<string | null>(null);
   let busyKnownKey = $state<string | null>(null);
 
+  const sortedWorks = $derived.by(() => {
+    if (!view) return [];
+    const list = [...view.works];
+    return list.sort(workSort === 'release' ? compareRelease : compareTitle);
+  });
   const collectionWorkIds = $derived(new Set(view ? view.works.map((w) => w.id) : []));
   const addableWorkHits = $derived(addWorkRawHits.filter((h) => !collectionWorkIds.has(h.id)));
   const alreadyInCollectionCount = $derived(addWorkRawHits.length - addableWorkHits.length);
   const hasTvdbRefs = $derived(view ? view.refs.some((r) => r.provider === 'tvdb') : false);
+  const displayedMissing = $derived(missingLoading ? liveMissing : cachedMissing);
 
   const renameMergeTarget = $derived.by(() => {
     if (renamingCharId == null || !view) return null;
@@ -91,6 +139,11 @@
       null
     );
   });
+
+  function setWorkSort(mode: WorkSort) {
+    workSort = mode;
+    saveWorkSort(mode);
+  }
 
   function providerLabel(provider: string): string {
     return provider === 'tvdb' ? 'TVDB' : provider;
@@ -113,30 +166,45 @@
 
   let missingSeq = 0;
   async function loadMissing(id: number): Promise<void> {
+    if (missingLoading) return;
     const seq = ++missingSeq;
     missingLoading = true;
     missingError = null;
     missingApiKey = false;
-    missingChecked = true;
+    missingProgress = null;
+    liveMissing = [];
     try {
       const { db, tvdb } = await getServices();
-      const lists = await fetchCollectionLists(db, tvdb, id);
-      await serialize(async () => {
-        for (const l of lists) await storeListMembers(db, l.listId, l.members);
+      const lists = await fetchCollectionLists(db, tvdb, id, (p) => {
+        if (seq !== missingSeq || collectionId !== id) return;
+        missingProgress = { done: p.done, total: p.total };
+        liveMissing = p.missing;
       });
-      const { items } = await getCachedMissing(db, id);
       if (seq !== missingSeq || collectionId !== id) return;
-      missingItems = items;
+      await serialize(async () => {
+        for (const l of lists) {
+          await storeListMembers(db, l.listId, l.members);
+        }
+      });
+      if (seq !== missingSeq || collectionId !== id) return;
+      const [cached] = await Promise.all([getCachedMissing(db, id), reloadCollection(id)]);
+      if (seq !== missingSeq || collectionId !== id) return;
+      cachedMissing = cached.items;
+      missingFetchedAt = cached.fetchedAt;
+      missingComplete = cached.complete;
     } catch (e) {
       if (seq !== missingSeq || collectionId !== id) return;
-      missingItems = [];
       if (e instanceof MissingApiKeyError) {
         missingApiKey = true;
       } else {
         missingError = errorMessage(e);
       }
     } finally {
-      if (seq === missingSeq) missingLoading = false;
+      if (seq === missingSeq) {
+        missingLoading = false;
+        missingProgress = null;
+        liveMissing = [];
+      }
     }
   }
 
@@ -151,10 +219,14 @@
     addWorkRawHits = [];
     addWorkSearchError = null;
     addWorkSearching = false;
-    missingItems = [];
+    cachedMissing = [];
+    missingFetchedAt = null;
+    missingComplete = false;
+    missingLoading = false;
+    missingProgress = null;
+    liveMissing = [];
     missingError = null;
     missingApiKey = false;
-    missingChecked = false;
     renamingCharId = null;
     renameCharValue = '';
     renameCharPendingMerge = false;
@@ -165,7 +237,6 @@
       missingSeq++;
       view = null;
       loading = false;
-      missingLoading = false;
       return;
     }
 
@@ -174,12 +245,18 @@
     (async () => {
       try {
         const { db } = await getServices();
-        const loaded = await getCollectionView(db, id);
-        if (seq !== viewSeq) return;
+        const [loaded, cached] = await Promise.all([
+          getCollectionView(db, id),
+          getCachedMissing(db, id)
+        ]);
+        if (seq !== viewSeq || collectionId !== id) return;
         view = loaded;
+        cachedMissing = cached.items;
+        missingFetchedAt = cached.fetchedAt;
+        missingComplete = cached.complete;
         loading = false;
       } catch (e) {
-        if (seq !== viewSeq) return;
+        if (seq !== viewSeq || collectionId !== id) return;
         loadError = errorMessage(e);
         view = null;
         loading = false;
@@ -488,9 +565,34 @@
 
   <!-- Werke -->
   <section class="section">
-    <h2 class="section-heading">
-      <span>Werke <span class="badge num">{view.works.length}</span></span>
-    </h2>
+    <div class="section-heading works-head">
+      <h2 class="section-title">
+        Werke <span class="badge num">{view.works.length}</span>
+      </h2>
+      {#if view.works.length > 0}
+        <div class="sort-toggle" role="group" aria-label="Werke sortieren">
+          <span class="muted small">Sortierung:</span>
+          <button
+            type="button"
+            class="sm"
+            class:primary={workSort === 'release'}
+            aria-pressed={workSort === 'release'}
+            onclick={() => setWorkSort('release')}
+          >
+            Erscheinungsdatum
+          </button>
+          <button
+            type="button"
+            class="sm"
+            class:primary={workSort === 'title'}
+            aria-pressed={workSort === 'title'}
+            onclick={() => setWorkSort('title')}
+          >
+            Titel
+          </button>
+        </div>
+      {/if}
+    </div>
 
     {#if view.works.length === 0}
       <p class="muted">Diese Kollektion enthält noch keine Werke.</p>
@@ -505,7 +607,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each view.works as w (w.id)}
+          {#each sortedWorks as w (w.id)}
             {@const anyWorkBusy = busySeenWorkId != null || busyRemoveWorkId != null}
             {@const removingThis = busyRemoveWorkId === w.id}
             <tr>
@@ -521,7 +623,12 @@
                   <div class="inline-error small" role="alert">Fehler: {w.lastError}</div>
                 {/if}
               </td>
-              <td class="col-year muted num">{w.year ?? '–'}</td>
+              <td
+                class="col-year muted num"
+                title={formatReleaseDate(w.releaseDate) ?? undefined}
+              >
+                {w.year ?? '–'}
+              </td>
               <td class="col-seen">
                 <label class="seen-check">
                   <input
@@ -608,38 +715,33 @@
 
   <!-- Noch nicht importiert -->
   <section class="section">
-    <div class="section-heading">
-      <span>
+    <div class="section-heading missing-head">
+      <h2 class="section-title">
         Noch nicht importiert
-        {#if missingChecked && !missingLoading && !missingError && !missingApiKey}
-          <span class="badge num">{missingItems.length}</span>
+        {#if hasTvdbRefs && (missingLoading || missingComplete || cachedMissing.length > 0)}
+          <span class="badge num">{displayedMissing.length}</span>
         {/if}
-      </span>
+      </h2>
       {#if hasTvdbRefs}
-        <button
-          type="button"
-          class="sm"
-          onclick={() => {
-            if (view) void loadMissing(view.id);
-          }}
-          disabled={missingLoading}
-        >
-          {missingLoading ? 'Lade …' : missingChecked ? 'Neu laden' : 'Prüfen'}
-        </button>
+        <div class="missing-controls">
+          {#if missingFetchedAt}
+            <span class="muted small num">Stand: {formatDateTime(missingFetchedAt)}</span>
+          {/if}
+          <button
+            type="button"
+            class="sm"
+            onclick={() => {
+              if (view) void loadMissing(view.id);
+            }}
+            disabled={missingLoading}
+          >
+            {missingLoading ? 'Lade …' : missingComplete ? 'Neu laden' : 'Prüfen'}
+          </button>
+        </div>
       {/if}
     </div>
 
-    {#if !missingChecked && !missingLoading}
-      <p class="muted">
-        {#if hasTvdbRefs}
-          Mit „Prüfen“ wird die verknüpfte TVDB-Liste abgefragt (das kann bei langen Listen etwas dauern).
-        {:else}
-          Keine TVDB-Liste mit dieser Kollektion verknüpft.
-        {/if}
-      </p>
-    {:else if missingLoading}
-      <p class="muted">Lade noch nicht importierte Einträge von TVDB …</p>
-    {:else if missingApiKey}
+    {#if missingApiKey}
       <div class="notice-box" role="alert">
         TVDB-API-Key fehlt – zum Laden fehlender Einträge bitte in den
         <a href="/einstellungen">Einstellungen</a> hinterlegen.
@@ -648,15 +750,26 @@
       <div class="error-box" role="alert">
         <strong>Fehler beim Laden von TVDB:</strong> {missingError}
       </div>
-    {:else if missingItems.length === 0}
-      <p class="muted">
-        {#if hasTvdbRefs}
-          Alle Einträge der verknüpften TVDB-Liste sind bereits lokal vorhanden.
-        {:else}
-          Keine TVDB-Liste mit dieser Kollektion verknüpft.
+    {/if}
+
+    {#if missingLoading}
+      <div class="missing-progress" role="status" aria-live="polite">
+        <span class="muted small num">
+          {#if missingProgress && missingProgress.total > 0}
+            Lade von TVDB … {missingProgress.done} / {missingProgress.total}
+          {:else}
+            Lade TVDB-Liste …
+          {/if}
+        </span>
+        {#if missingProgress && missingProgress.total > 0}
+          <progress value={missingProgress.done} max={missingProgress.total}></progress>
         {/if}
-      </p>
-    {:else}
+      </div>
+    {/if}
+
+    {#if !hasTvdbRefs}
+      <p class="muted">Keine TVDB-Liste mit dieser Kollektion verknüpft.</p>
+    {:else if displayedMissing.length > 0}
       <table class="missing-table">
         <thead>
           <tr>
@@ -666,7 +779,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each missingItems as item (`${item.kind}:${item.externalId}`)}
+          {#each displayedMissing as item (`${item.kind}:${item.externalId}`)}
             <tr>
               <td>
                 <div class="work-title-line">
@@ -677,7 +790,12 @@
                   <div class="muted small">{item.originalTitle}</div>
                 {/if}
               </td>
-              <td class="col-year muted num">{item.year ?? '–'}</td>
+              <td
+                class="col-year muted num"
+                title={formatReleaseDate(item.releaseDate ?? null) ?? undefined}
+              >
+                {item.year ?? '–'}
+              </td>
               <td class="col-actions">
                 <a class="btn btn-sm" href={missingAddHref(item, view.id)}>Hinzufügen</a>
               </td>
@@ -685,6 +803,14 @@
           {/each}
         </tbody>
       </table>
+    {:else if !missingLoading && !missingComplete && !missingError && !missingApiKey}
+      <p class="muted">
+        Mit „Prüfen“ wird die verknüpfte TVDB-Liste abgefragt (das kann bei langen Listen etwas dauern).
+      </p>
+    {:else if !missingLoading && missingComplete}
+      <p class="muted">
+        Alle Einträge der verknüpften TVDB-Liste sind bereits lokal vorhanden.
+      </p>
     {/if}
   </section>
 
@@ -693,6 +819,67 @@
     <h2 class="section-heading">
       <span>Rollen <span class="badge num">{view.characters.length}</span></span>
     </h2>
+
+    {#snippet roleCell(ch: CollectionCharacter)}
+      {#if renamingCharId === ch.id}
+        <form class="rename-form" onsubmit={(e) => onSubmitRenameChar(e, ch)}>
+          <input
+            type="text"
+            bind:value={renameCharValue}
+            aria-label="Neuer Rollenname"
+            oninput={() => {
+              renameCharPendingMerge = false;
+              renameCharError = null;
+            }}
+            onkeydown={(e) => {
+              if (e.key === 'Escape') cancelRenameChar();
+            }}
+            disabled={renameCharSaving}
+          />
+          {#if renameMergeTarget && renameCharPendingMerge}
+            <button type="submit" class="sm primary" disabled={renameCharSaving}>
+              {renameCharSaving ? 'Führe zusammen …' : 'Wirklich zusammenführen'}
+            </button>
+          {:else}
+            <button type="submit" class="sm primary" disabled={renameCharSaving}>
+              {renameCharSaving ? 'Speichere …' : 'Speichern'}
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="sm"
+            onclick={cancelRenameChar}
+            disabled={renameCharSaving}
+          >
+            Abbrechen
+          </button>
+        </form>
+        {#if renameMergeTarget}
+          <div class="notice-box merge-hint small" role="alert">
+            <strong>Hinweis:</strong> Die Rolle „{renameMergeTarget.name}“ existiert in
+            dieser Kollektion bereits. Durch das Umbenennen werden beide Rollen
+            zusammengeführt.
+          </div>
+        {/if}
+        {#if renameCharError}
+          <div class="inline-error small" role="alert">{renameCharError}</div>
+        {/if}
+      {:else}
+        <div class="role-cell">
+          <span class="role-name">{ch.name}</span>
+          <button
+            type="button"
+            class="icon-btn icon-rename"
+            title="Rolle umbenennen"
+            aria-label={`Rolle „${ch.name}“ umbenennen`}
+            onclick={() => startRenameChar(ch)}
+            disabled={renameCharSaving}
+          >
+            <Icon name="pencil" size={13} />
+          </button>
+        </div>
+      {/if}
+    {/snippet}
 
     {#if view.characters.length === 0}
       <p class="muted">Noch keine Rollen in dieser Kollektion vorhanden.</p>
@@ -707,99 +894,60 @@
         </thead>
         <tbody>
           {#each view.characters as ch (ch.id)}
-            <tr>
-              <td class="col-role">
-                {#if renamingCharId === ch.id}
-                  <form class="rename-form" onsubmit={(e) => onSubmitRenameChar(e, ch)}>
-                    <input
-                      type="text"
-                      bind:value={renameCharValue}
-                      aria-label="Neuer Rollenname"
-                      oninput={() => {
-                        renameCharPendingMerge = false;
-                        renameCharError = null;
-                      }}
-                      onkeydown={(e) => {
-                        if (e.key === 'Escape') cancelRenameChar();
-                      }}
-                      disabled={renameCharSaving}
-                    />
-                    {#if renameMergeTarget && renameCharPendingMerge}
-                      <button type="submit" class="sm primary" disabled={renameCharSaving}>
-                        {renameCharSaving ? 'Führe zusammen …' : 'Wirklich zusammenführen'}
-                      </button>
-                    {:else}
-                      <button type="submit" class="sm primary" disabled={renameCharSaving}>
-                        {renameCharSaving ? 'Speichere …' : 'Speichern'}
-                      </button>
-                    {/if}
-                    <button
-                      type="button"
-                      class="sm"
-                      onclick={cancelRenameChar}
-                      disabled={renameCharSaving}
+            {#if ch.speakers.length === 0}
+              <tr>
+                <td class="col-role">{@render roleCell(ch)}</td>
+                <td class="col-speaker"><span class="muted">–</span></td>
+                <td><span class="muted">–</span></td>
+              </tr>
+            {:else}
+              {#each ch.speakers as sp, idx (sp.id)}
+                <tr
+                  class:char-multi-start={idx === 0 && ch.speakers.length > 1}
+                  class:char-has-next={idx < ch.speakers.length - 1}
+                >
+                  {#if idx === 0}
+                    <td
+                      class="col-role"
+                      rowspan={ch.speakers.length > 1 ? ch.speakers.length : undefined}
                     >
-                      Abbrechen
-                    </button>
-                  </form>
-                  {#if renameMergeTarget}
-                    <div class="notice-box merge-hint small" role="alert">
-                      <strong>Hinweis:</strong> Die Rolle „{renameMergeTarget.name}“ existiert in
-                      dieser Kollektion bereits. Durch das Umbenennen werden beide Rollen
-                      zusammengeführt.
+                      {@render roleCell(ch)}
+                    </td>
+                  {/if}
+                  <td class="col-speaker">
+                    <div class="speaker-cell">
+                      <a href={`/sprecher/${sp.id}`}>{sp.name}</a>
+                      <button
+                        type="button"
+                        class="icon-btn icon-known"
+                        class:is-active={sp.known}
+                        aria-pressed={sp.known}
+                        title={sp.known
+                          ? 'Kenne ich – Markierung entfernen'
+                          : 'Als „Kenne ich“ markieren'}
+                        aria-label={sp.known
+                          ? `${sp.name} als ${ch.name}: Kenne ich – Markierung entfernen`
+                          : `${sp.name} als ${ch.name} als „Kenne ich“ markieren`}
+                        onclick={() => onToggleKnown(ch, sp)}
+                        disabled={busyKnownKey != null}
+                      >
+                        <Icon name={sp.known ? 'star-filled' : 'star'} size={14} />
+                      </button>
                     </div>
-                  {/if}
-                  {#if renameCharError}
-                    <div class="inline-error small" role="alert">{renameCharError}</div>
-                  {/if}
-                {:else}
-                  <div class="role-cell">
-                    <span>{ch.name}</span>
-                    <button
-                      type="button"
-                      class="sm"
-                      onclick={() => startRenameChar(ch)}
-                      disabled={renameCharSaving}
-                    >
-                      Umbenennen
-                    </button>
-                  </div>
-                {/if}
-              </td>
-              <td>
-                {#if ch.speakers.length === 0}
-                  <span class="muted">–</span>
-                {:else}
-                  <div class="speaker-list">
-                    {#each ch.speakers as sp (sp.id)}
-                      <div class="speaker-item">
-                        <a href={`/sprecher/${sp.id}`}>{sp.name}</a>
-                        <button
-                          type="button"
-                          class="sm"
-                          class:active-known={sp.known}
-                          aria-pressed={sp.known}
-                          onclick={() => onToggleKnown(ch, sp)}
-                          disabled={busyKnownKey != null}
-                        >
-                          {sp.known ? '★ Kenne ich' : 'Kenne ich'}
-                        </button>
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-              </td>
-              <td>
-                {#if characterWorks(ch).length === 0}
-                  <span class="muted">–</span>
-                {:else}
-                  {#each characterWorks(ch) as w, i (w.id)}
-                    {#if i > 0}, {/if}<a href={`/werk/${w.id}`}>{w.title}</a
-                    >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
-                  {/each}
-                {/if}
-              </td>
-            </tr>
+                  </td>
+                  <td>
+                    {#if sp.works.length === 0}
+                      <span class="muted">–</span>
+                    {:else}
+                      {#each sp.works as w, i (w.id)}
+                        {#if i > 0}, {/if}<a href={`/werk/${w.id}`}>{w.title}</a
+                        >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
+                      {/each}
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            {/if}
           {/each}
         </tbody>
       </table>
@@ -851,6 +999,44 @@
   .inline-error {
     color: var(--danger);
     margin-top: 0.2rem;
+  }
+
+  .works-head,
+  .missing-head {
+    align-items: center;
+    flex-wrap: wrap;
+    padding-bottom: 0.35rem;
+  }
+
+  .section-title {
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .sort-toggle,
+  .missing-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+
+  .missing-progress {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .missing-progress progress {
+    width: 180px;
+    height: 0.45rem;
+    accent-color: var(--accent);
   }
 
   .work-title-line {
@@ -909,15 +1095,27 @@
   }
 
   .col-role {
-    min-width: 200px;
+    min-width: 180px;
   }
 
-  .role-cell {
-    display: flex;
+  .col-speaker {
+    min-width: 160px;
+    white-space: nowrap;
+  }
+
+  .role-cell,
+  .speaker-cell {
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+
+  .roles-table tr.char-multi-start td.col-role {
+    background: var(--surface);
+  }
+
+  .roles-table tr.char-has-next td:not(.col-role) {
+    border-bottom: 1px dotted var(--border-subtle);
   }
 
   .rename-form {
@@ -938,28 +1136,55 @@
     padding: 0.45rem 0.65rem;
   }
 
-  .speaker-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-  }
-
-  .speaker-item {
-    display: flex;
+  button.icon-btn {
+    display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text-muted);
+    line-height: 1;
+    flex-shrink: 0;
   }
 
-  button.active-known {
-    background: var(--ok-bg);
-    border-color: var(--ok-border);
-    color: var(--ok);
+  button.icon-btn:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    border-color: var(--border-subtle);
   }
 
-  button.active-known:hover:not(:disabled) {
-    background: var(--ok-bg);
-    color: var(--ok);
+  button.icon-btn:disabled {
+    opacity: 0.35;
+  }
+
+  button.icon-known {
+    opacity: 0.55;
+  }
+
+  button.icon-known.is-active {
+    color: var(--star-known);
+    opacity: 1;
+  }
+
+  button.icon-btn.is-active:disabled {
+    opacity: 0.35;
+  }
+
+  button.icon-known:hover:not(:disabled) {
+    color: var(--star-known);
+    opacity: 1;
+  }
+
+  button.icon-rename {
+    opacity: 0.6;
+  }
+
+  button.icon-rename:hover:not(:disabled) {
+    color: var(--text);
+    opacity: 1;
   }
 
   .sr-only {

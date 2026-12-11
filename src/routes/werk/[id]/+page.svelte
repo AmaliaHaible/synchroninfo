@@ -1483,16 +1483,6 @@
     min-width: 0;
   }
 
-  .cast-table {
-    --star-known: #b45309;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    .cast-table {
-      --star-known: #f5b82e;
-    }
-  }
-
   .cast-table .col-credit-actions {
     width: 1%;
     white-space: nowrap;
