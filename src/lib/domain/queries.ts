@@ -417,6 +417,11 @@ export async function getDbSummary(db: Db): Promise<DbSummary> {
   };
 }
 
+/** Alle vorhandenen Kollektionen, alphabetisch nach Name. */
+export async function listCollections(db: Db): Promise<{ id: number; name: string }[]> {
+  return db.select<{ id: number; name: string }>('SELECT id, name FROM collection ORDER BY name COLLATE NOCASE, id');
+}
+
 /** Zielseite (Kollektion oder Werk) und Sprecher zu Rollen-IDs, damit Suchtreffer direkt verlinkt werden können. */
 export async function getCharacterTargets(db: Db, characterIds: number[]): Promise<Map<number, CharacterTarget>> {
   const out = new Map<number, CharacterTarget>();

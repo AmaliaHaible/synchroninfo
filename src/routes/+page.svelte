@@ -10,6 +10,7 @@
     type DbSummary,
     type SearchHit
   } from '$lib/domain/queries';
+  import { errorMessage } from '$lib/errors';
   import { getServices } from '$lib/services';
 
   let query = $state('');
@@ -28,10 +29,6 @@
   const characterHits = $derived(hits.filter((h) => h.kind === 'character'));
   const workHits = $derived(hits.filter((h) => h.kind === 'work'));
   const collectionHits = $derived(hits.filter((h) => h.kind === 'collection'));
-
-  function errorMessage(e: unknown): string {
-    return e instanceof Error ? e.message : String(e);
-  }
 
   function plural(n: number, one: string, many: string): string {
     return `${n} ${n === 1 ? one : many}`;

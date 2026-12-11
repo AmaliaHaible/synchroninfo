@@ -1,6 +1,7 @@
 <script lang="ts">
   import { appConfigDir, join } from '@tauri-apps/api/path';
   import { getSetting, setSetting } from '$lib/domain/settings';
+  import { errorMessage } from '$lib/errors';
   import { getServices, serialize } from '$lib/services';
 
   let tvdbApiKey = $state('');
@@ -11,10 +12,6 @@
   let savedMessage = $state<string | null>(null);
   let dbPath = $state<string | null>(null);
   let dbPathLoading = $state(true);
-
-  function errorMessage(e: unknown): string {
-    return e instanceof Error ? e.message : String(e);
-  }
 
   $effect(() => {
     let cancelled = false;

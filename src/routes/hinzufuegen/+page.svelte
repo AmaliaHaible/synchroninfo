@@ -1,0 +1,1206 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
+  import {
+    commitAdd,
+    prepareAdd,
+    WorkExistsError,
+    type AddChoice,
+    type AddPlan
+  } from '$lib/domain/matching';
+  import { listCollections } from '$lib/domain/queries';
+  import { createWork, setWorkCollection } from '$lib/domain/works';
+  import { errorMessage } from '$lib/errors';
+  import { MissingApiKeyError, type MetaHit, type MetaList } from '$lib/meta/tvdb';
+  import { getServices, serialize } from '$lib/services';
+  import type { SourceId, WorkKind } from '$lib/sources/types';
+  import { parseSynchronkarteiUrl, sourceLabel } from '$lib/sources/urls';
+
+  type TvdbKind = 'movie' | 'series';
+  type CollectionMode = 'none' | 'existing' | 'tvdb';
+
+  interface HighlightTarget {
+    kind: TvdbKind;
+    externalId: string;
+  }
+
+  // TVDB-Suche
+  let tvdbKind = $state<TvdbKind>('movie');
+  let searchQuery = $state('');
+  let searching = $state(false);
+  let hasSearched = $state(false);
+  let lastSearchedQuery = $state('');
+  let lastSearchedKind = $state<TvdbKind>('movie');
+  let hits = $state<MetaHit[]>([]);
+  let searchError = $state<string | null>(null);
+  let missingApiKey = $state(false);
+
+  // Query-Parameter (z. B. von Kollektionsseite „Noch nicht importiert“)
+  let highlightTarget = $state<HighlightTarget | null>(null);
+  let preselectedCollectionId = $state<number | null>(null);
+
+  // Lokale Kollektionen (für Vorauswahl und manuelles Anlegen)
+  let localCollections = $state<{ id: number; name: string }[]>([]);
+
+  // Hinzufügen-Dialog (prepareAdd -> commitAdd)
+  let preparingHit = $state<MetaHit | null>(null);
+  let preparing = $state(false);
+  let prepareError = $state<string | null>(null);
+  let plan = $state<AddPlan | null>(null);
+  let selectedUrls = $state<string[]>([]);
+  let directUrlInput = $state('');
+  let directUrlError = $state<string | null>(null);
+  let directUrls = $state<{ source: SourceId; url: string }[]>([]);
+  let collectionMode = $state<CollectionMode>('none');
+  let selectedExistingCollectionId = $state('');
+  let selectedTvdbListId = $state('');
+  let committing = $state(false);
+  let commitError = $state<string | null>(null);
+  let existingWorkId = $state<number | null>(null);
+
+  // Manuell anlegen
+  let showManualForm = $state(false);
+  let manualType = $state<WorkKind>('film');
+  let manualTitle = $state('');
+  let manualOriginalTitle = $state('');
+  let manualYear = $state('');
+  let manualCollectionId = $state('');
+  let manualSaving = $state(false);
+  let manualError = $state<string | null>(null);
+
+  const preselectedCollection = $derived(
+    preselectedCollectionId != null
+      ? (localCollections.find((c) => c.id === preselectedCollectionId) ?? null)
+      : null
+  );
+
+  const displayHits = $derived.by(() => {
+    const target = highlightTarget;
+    if (!target) return hits;
+    const idx = hits.findIndex(
+      (h) => h.kind === target.kind && h.externalId === target.externalId
+    );
+    if (idx <= 0) return hits;
+    return [hits[idx], ...hits.slice(0, idx), ...hits.slice(idx + 1)];
+  });
+
+  const totalSelectedMappings = $derived(selectedUrls.length + directUrls.length);
+
+  function parseTvdbParam(raw: string | null): HighlightTarget | null {
+    if (!raw) return null;
+    const idx = raw.indexOf(':');
+    if (idx <= 0) return null;
+    const kind = raw.slice(0, idx);
+    const externalId = raw.slice(idx + 1).trim();
+    if ((kind !== 'movie' && kind !== 'series') || !externalId) return null;
+    return { kind, externalId };
+  }
+
+  function parsePositiveInt(raw: string | null): number | null {
+    if (!raw || !/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+
+  function isHighlightedHit(hit: MetaHit): boolean {
+    return (
+      highlightTarget != null &&
+      hit.kind === highlightTarget.kind &&
+      hit.externalId === highlightTarget.externalId
+    );
+  }
+
+  // Lokale Kollektionen beim Öffnen der Seite laden.
+  $effect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { db } = await getServices();
+        const cols = await listCollections(db);
+        if (!cancelled) {
+          localCollections = cols;
+          if (
+            preselectedCollectionId != null &&
+            cols.some((c) => c.id === preselectedCollectionId) &&
+            manualCollectionId === ''
+          ) {
+            manualCollectionId = String(preselectedCollectionId);
+          }
+        }
+      } catch {
+        // Nicht kritisch für den Einstieg; Fehler tauchen bei Aktionen ggf. explizit auf.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // URL-Parameter ?tvdb=<kind>:<id>&kollektion=<id>&titel=<title> auswerten.
+  let lastSyncedSearch: string | null = null;
+  $effect(() => {
+    const currentSearch = page.url.search;
+    if (currentSearch === lastSyncedSearch) return;
+    lastSyncedSearch = currentSearch;
+
+    const params = page.url.searchParams;
+    const target = parseTvdbParam(params.get('tvdb'));
+    const colId = parsePositiveInt(params.get('kollektion'));
+    const titleParam = params.get('titel')?.trim() ?? '';
+
+    highlightTarget = target;
+    preselectedCollectionId = colId;
+
+    if (target) {
+      tvdbKind = target.kind;
+    }
+    if (colId != null) {
+      manualCollectionId = String(colId);
+    }
+    if (titleParam) {
+      searchQuery = titleParam;
+      const kindToSearch = target ? target.kind : untrack(() => tvdbKind);
+      void runTvdbSearch(titleParam, kindToSearch);
+    }
+  });
+
+  let searchSeq = 0;
+  async function runTvdbSearch(rawQuery: string, kind: TvdbKind) {
+    const q = rawQuery.trim();
+    if (!q) return;
+    const seq = ++searchSeq;
+    searching = true;
+    searchError = null;
+    missingApiKey = false;
+    try {
+      const { tvdb } = await getServices();
+      const found = await tvdb.search(q, kind);
+      if (seq !== searchSeq) return;
+      hits = found;
+      hasSearched = true;
+      lastSearchedQuery = q;
+      lastSearchedKind = kind;
+    } catch (e) {
+      if (seq !== searchSeq) return;
+      hits = [];
+      hasSearched = true;
+      lastSearchedQuery = q;
+      lastSearchedKind = kind;
+      if (e instanceof MissingApiKeyError) {
+        missingApiKey = true;
+      } else {
+        searchError = errorMessage(e);
+      }
+    } finally {
+      if (seq === searchSeq) searching = false;
+    }
+  }
+
+  async function onSearchSubmit(event: SubmitEvent) {
+    event.preventDefault();
+    await runTvdbSearch(searchQuery, tvdbKind);
+  }
+
+  function switchKind(kind: TvdbKind) {
+    if (tvdbKind === kind) return;
+    tvdbKind = kind;
+    if (searchQuery.trim() && hasSearched) {
+      void runTvdbSearch(searchQuery, kind);
+    }
+  }
+
+  let prepareSeq = 0;
+  async function selectHit(hit: MetaHit) {
+    const seq = ++prepareSeq;
+    preparingHit = hit;
+    preparing = true;
+    prepareError = null;
+    plan = null;
+    selectedUrls = [];
+    directUrlInput = '';
+    directUrlError = null;
+    directUrls = [];
+    collectionMode = 'none';
+    selectedExistingCollectionId = '';
+    selectedTvdbListId = '';
+    committing = false;
+    commitError = null;
+    existingWorkId = null;
+
+    try {
+      const { db, tvdb, adapterList } = await getServices();
+      const [loadedPlan, cols] = await Promise.all([
+        prepareAdd(db, tvdb, adapterList, hit),
+        listCollections(db)
+      ]);
+      if (seq !== prepareSeq) return;
+
+      localCollections = cols;
+      plan = loadedPlan;
+
+      const picked: string[] = [];
+      for (const m of loadedPlan.matches) {
+        for (const c of m.autoPicked) {
+          if (!picked.includes(c.url)) picked.push(c.url);
+        }
+      }
+      selectedUrls = picked;
+
+      const preferredExisting =
+        preselectedCollectionId != null && cols.some((c) => c.id === preselectedCollectionId)
+          ? preselectedCollectionId
+          : loadedPlan.existingCollectionId != null &&
+              cols.some((c) => c.id === loadedPlan.existingCollectionId)
+            ? loadedPlan.existingCollectionId
+            : null;
+
+      if (preferredExisting != null) {
+        collectionMode = 'existing';
+        selectedExistingCollectionId = String(preferredExisting);
+      } else {
+        collectionMode = 'none';
+        selectedExistingCollectionId = cols[0] ? String(cols[0].id) : '';
+      }
+      selectedTvdbListId = loadedPlan.collectionOptions[0]?.externalId ?? '';
+    } catch (e) {
+      if (seq !== prepareSeq) return;
+      if (e instanceof MissingApiKeyError) {
+        missingApiKey = true;
+        prepareError = 'TVDB-API-Key fehlt. Bitte in den Einstellungen hinterlegen.';
+      } else {
+        prepareError = errorMessage(e);
+      }
+    } finally {
+      if (seq === prepareSeq) preparing = false;
+    }
+  }
+
+  function closeDialog() {
+    if (committing) return;
+    prepareSeq++;
+    preparingHit = null;
+    preparing = false;
+    prepareError = null;
+    plan = null;
+    commitError = null;
+    existingWorkId = null;
+    directUrlError = null;
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && preparingHit && !committing) {
+      closeDialog();
+    }
+  }
+
+  function toggleCandidateUrl(url: string) {
+    if (selectedUrls.includes(url)) {
+      selectedUrls = selectedUrls.filter((u) => u !== url);
+    } else {
+      selectedUrls = [...selectedUrls, url];
+    }
+  }
+
+  function allCandidateUrls(): Set<string> {
+    const urls = new Set<string>();
+    if (!plan) return urls;
+    for (const m of plan.matches) {
+      for (const c of m.candidates) urls.add(c.url);
+    }
+    return urls;
+  }
+
+  function addDirectUrl(): boolean {
+    directUrlError = null;
+    const raw = directUrlInput.trim();
+    if (!raw) return true;
+
+    const parsed = parseSynchronkarteiUrl(raw);
+    if (!parsed.ok) {
+      directUrlError = parsed.error;
+      return false;
+    }
+
+    if (allCandidateUrls().has(parsed.url)) {
+      if (!selectedUrls.includes(parsed.url)) {
+        selectedUrls = [...selectedUrls, parsed.url];
+      }
+      directUrlInput = '';
+      return true;
+    }
+
+    if (directUrls.some((d) => d.url === parsed.url)) {
+      directUrlError = 'Diese URL wurde bereits hinzugefügt.';
+      return false;
+    }
+
+    directUrls = [...directUrls, { source: parsed.source, url: parsed.url }];
+    directUrlInput = '';
+    return true;
+  }
+
+  function removeDirectUrl(url: string) {
+    directUrls = directUrls.filter((d) => d.url !== url);
+  }
+
+  async function onCommitAdd(event: SubmitEvent) {
+    event.preventDefault();
+    if (!plan || committing) return;
+
+    commitError = null;
+    existingWorkId = null;
+
+    // Falls noch eine URL im Eingabefeld steht, prüfen und übernehmen.
+    if (directUrlInput.trim() !== '') {
+      if (!addDirectUrl()) return;
+    }
+
+    const mappings: AddChoice['mappings'] = [];
+    const seenUrls = new Set<string>();
+    for (const m of plan.matches) {
+      for (const c of m.candidates) {
+        if (!selectedUrls.includes(c.url) || seenUrls.has(c.url)) continue;
+        seenUrls.add(c.url);
+        mappings.push({
+          source: c.source,
+          url: c.url,
+          versionLabel: c.versionLabel
+        });
+      }
+    }
+    for (const d of directUrls) {
+      if (seenUrls.has(d.url)) continue;
+      seenUrls.add(d.url);
+      mappings.push({
+        source: d.source,
+        url: d.url,
+        versionLabel: null
+      });
+    }
+
+    let collection: AddChoice['collection'] = null;
+    if (collectionMode === 'existing' && selectedExistingCollectionId) {
+      collection = { existingId: Number(selectedExistingCollectionId) };
+    } else if (collectionMode === 'tvdb' && selectedTvdbListId) {
+      const list: MetaList | undefined = plan.collectionOptions.find(
+        (l) => l.externalId === selectedTvdbListId
+      );
+      if (list) collection = { tvdbList: list };
+    }
+
+    const hitToCommit = plan.hit;
+    committing = true;
+    try {
+      const { workId } = await serialize(async () => {
+        const { db, adapters } = await getServices();
+        return commitAdd(db, adapters, hitToCommit, { mappings, collection });
+      });
+      await goto(`/werk/${workId}`);
+    } catch (e) {
+      if (e instanceof WorkExistsError) {
+        existingWorkId = e.workId;
+      } else {
+        commitError = errorMessage(e);
+      }
+    } finally {
+      committing = false;
+    }
+  }
+
+  async function onManualSubmit(event: SubmitEvent) {
+    event.preventDefault();
+    manualError = null;
+
+    const title = manualTitle.trim();
+    if (!title) {
+      manualError = 'Bitte einen Titel eingeben.';
+      return;
+    }
+
+    const rawYear = manualYear.trim();
+    let parsedYear: number | null = null;
+    if (rawYear !== '') {
+      if (!/^\d{4}$/.test(rawYear)) {
+        manualError = 'Bitte ein vierstelliges Jahr angeben (z. B. 2008) oder das Feld leer lassen.';
+        return;
+      }
+      parsedYear = Number(rawYear);
+    }
+
+    const orig = manualOriginalTitle.trim() || null;
+    const colId =
+      manualCollectionId && localCollections.some((c) => String(c.id) === manualCollectionId)
+        ? Number(manualCollectionId)
+        : null;
+
+    manualSaving = true;
+    try {
+      const workId = await serialize(async () => {
+        const { db } = await getServices();
+        const id = await createWork(db, {
+          type: manualType,
+          title,
+          originalTitle: orig,
+          year: parsedYear,
+          manual: true
+        });
+        if (colId != null) {
+          await setWorkCollection(db, id, colId);
+        }
+        return id;
+      });
+      await goto(`/werk/${workId}`);
+    } catch (e) {
+      manualError = errorMessage(e);
+    } finally {
+      manualSaving = false;
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onWindowKeydown} />
+
+<div class="page-head">
+  <h1>Werk hinzufügen</h1>
+  <button
+    type="button"
+    onclick={() => {
+      showManualForm = !showManualForm;
+      manualError = null;
+    }}
+  >
+    {showManualForm ? 'Manuell anlegen schließen' : 'Manuell anlegen'}
+  </button>
+</div>
+
+{#if preselectedCollection}
+  <div class="notice-box">
+    Kollektion vorausgewählt:
+    <a href={`/kollektion/${preselectedCollection.id}`}>{preselectedCollection.name}</a>
+  </div>
+{/if}
+
+{#if showManualForm}
+  <section class="section">
+    <h2 class="section-heading">Werk manuell anlegen</h2>
+    <div class="panel">
+      {#if manualError}
+        <div class="error-box" role="alert">{manualError}</div>
+      {/if}
+      <form class="manual-form" onsubmit={onManualSubmit}>
+        <div class="field">
+          <label for="manual-type">Typ</label>
+          <select id="manual-type" bind:value={manualType} disabled={manualSaving}>
+            <option value="film">Film</option>
+            <option value="serie">Serie</option>
+            <option value="spiel">Spiel</option>
+          </select>
+        </div>
+
+        <div class="field field-grow">
+          <label for="manual-title">Titel</label>
+          <input
+            id="manual-title"
+            type="text"
+            bind:value={manualTitle}
+            placeholder="z. B. Iron Man"
+            required
+            disabled={manualSaving}
+          />
+        </div>
+
+        <div class="field field-grow">
+          <label for="manual-orig-title">Originaltitel <span class="muted">(optional)</span></label>
+          <input
+            id="manual-orig-title"
+            type="text"
+            bind:value={manualOriginalTitle}
+            placeholder="optional"
+            disabled={manualSaving}
+          />
+        </div>
+
+        <div class="field field-year">
+          <label for="manual-year">Jahr</label>
+          <input
+            id="manual-year"
+            type="text"
+            inputmode="numeric"
+            bind:value={manualYear}
+            placeholder="2008"
+            disabled={manualSaving}
+          />
+        </div>
+
+        {#if localCollections.length > 0}
+          <div class="field field-grow">
+            <label for="manual-collection">Kollektion <span class="muted">(optional)</span></label>
+            <select id="manual-collection" bind:value={manualCollectionId} disabled={manualSaving}>
+              <option value="">Keine Kollektion</option>
+              {#each localCollections as col (col.id)}
+                <option value={String(col.id)}>{col.name}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
+
+        <div class="field field-submit">
+          <button type="submit" class="primary" disabled={manualSaving}>
+            {manualSaving ? 'Lege an …' : 'Anlegen'}
+          </button>
+        </div>
+      </form>
+    </div>
+  </section>
+{/if}
+
+<section class="section">
+  <h2 class="section-heading">Über TVDB suchen</h2>
+
+  <form class="tvdb-search" role="search" onsubmit={onSearchSubmit}>
+    <div class="kind-toggle" role="group" aria-label="Werktyp">
+      <button
+        type="button"
+        class:primary={tvdbKind === 'movie'}
+        aria-pressed={tvdbKind === 'movie'}
+        onclick={() => switchKind('movie')}
+      >
+        Film
+      </button>
+      <button
+        type="button"
+        class:primary={tvdbKind === 'series'}
+        aria-pressed={tvdbKind === 'series'}
+        onclick={() => switchKind('series')}
+      >
+        Serie
+      </button>
+    </div>
+
+    <input
+      type="search"
+      bind:value={searchQuery}
+      placeholder={tvdbKind === 'movie' ? 'Filmtitel bei TVDB suchen …' : 'Serientitel bei TVDB suchen …'}
+      aria-label="TVDB-Suchbegriff"
+    />
+    <button type="submit" class="primary" disabled={searching || searchQuery.trim() === ''}>
+      {searching ? 'Suche …' : 'Suchen'}
+    </button>
+  </form>
+
+  {#if missingApiKey}
+    <div class="notice-box" role="alert">
+      <strong>TVDB-API-Key fehlt.</strong>
+      Bitte hinterlege deinen API-Key in den <a href="/einstellungen">Einstellungen</a>, um Werke über TVDB zu suchen.
+      Alternativ kannst du ein Werk oben über „Manuell anlegen“ erstellen.
+    </div>
+  {/if}
+
+  {#if searchError}
+    <div class="error-box" role="alert">
+      <strong>Fehler bei der TVDB-Suche:</strong> {searchError}
+    </div>
+  {/if}
+
+  {#if searching}
+    <p class="muted">Suche bei TVDB …</p>
+  {:else if hasSearched && displayHits.length === 0 && !missingApiKey && !searchError}
+    <p class="muted">
+      Keine {lastSearchedKind === 'movie' ? 'Filme' : 'Serien'} für „{lastSearchedQuery}“ bei TVDB gefunden.
+    </p>
+  {:else if displayHits.length > 0}
+    <p class="muted result-meta num">
+      {displayHits.length} Treffer bei TVDB
+    </p>
+    <table class="hits-table">
+      <thead>
+        <tr>
+          <th class="col-thumb">Bild</th>
+          <th>Titel</th>
+          <th class="col-year">Jahr</th>
+          <th class="col-action">Aktion</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each displayHits as hit (`${hit.kind}:${hit.externalId}`)}
+          {@const highlighted = isHighlightedHit(hit)}
+          <tr class:hit-highlighted={highlighted}>
+            <td class="col-thumb">
+              {#if hit.imageUrl}
+                <img class="thumb" src={hit.imageUrl} alt="" loading="lazy" />
+              {:else}
+                <div class="thumb thumb-empty" aria-hidden="true">–</div>
+              {/if}
+            </td>
+            <td>
+              <div class="hit-title-line">
+                <strong>{hit.title}</strong>
+                {#if highlighted}
+                  <span class="badge badge-accent">Aus Kollektion</span>
+                {/if}
+              </div>
+              {#if hit.originalTitle}
+                <div class="muted small">{hit.originalTitle}</div>
+              {/if}
+            </td>
+            <td class="col-year muted num">{hit.year ?? '–'}</td>
+            <td class="col-action">
+              <button
+                type="button"
+                class:primary={highlighted}
+                class="sm"
+                onclick={() => selectHit(hit)}
+              >
+                Auswählen
+              </button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {:else if !missingApiKey && !searchError}
+    <p class="muted">
+      Gib einen Film- oder Serientitel ein, um Metadaten von TVDB zu laden und passende Synchronkartei-Einträge zuzuordnen.
+    </p>
+  {/if}
+</section>
+
+{#if preparingHit}
+  <div class="modal-layer">
+    <button
+      type="button"
+      class="modal-backdrop"
+      aria-label="Dialog schließen"
+      tabindex="-1"
+      onclick={closeDialog}
+    ></button>
+
+    <div class="modal panel" role="dialog" aria-modal="true" aria-labelledby="add-dialog-title">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          {#if preparingHit.imageUrl}
+            <img class="dialog-thumb" src={preparingHit.imageUrl} alt="" />
+          {/if}
+          <div>
+            <h2 id="add-dialog-title">
+              {preparingHit.title}
+              {#if preparingHit.year}
+                <span class="muted num">({preparingHit.year})</span>
+              {/if}
+            </h2>
+            {#if preparingHit.originalTitle}
+              <div class="muted small">{preparingHit.originalTitle}</div>
+            {/if}
+            <span class="badge">{preparingHit.kind === 'movie' ? 'Film' : 'Serie'}</span>
+          </div>
+        </div>
+        <button type="button" class="sm" onclick={closeDialog} disabled={committing}>
+          Schließen
+        </button>
+      </div>
+
+      {#if preparing}
+        <p class="muted">Suche Quellen und Kollektionen …</p>
+      {:else if prepareError}
+        <div class="error-box" role="alert">
+          <strong>Fehler:</strong> {prepareError}
+          {#if missingApiKey}
+            <p><a href="/einstellungen">Zu den Einstellungen</a></p>
+          {/if}
+        </div>
+        <div class="row">
+          <button
+            type="button"
+            onclick={() => {
+              if (preparingHit) void selectHit(preparingHit);
+            }}
+          >
+            Erneut versuchen
+          </button>
+          <button type="button" onclick={closeDialog}>Abbrechen</button>
+        </div>
+      {:else if plan}
+        <form class="stack" onsubmit={onCommitAdd}>
+          {#if existingWorkId != null}
+            <div class="notice-box" role="alert">
+              <strong>Dieses Werk ist bereits vorhanden.</strong>
+              <a href={`/werk/${existingWorkId}`}>Zur Werk-Seite wechseln</a>
+            </div>
+          {/if}
+
+          {#if commitError}
+            <div class="error-box" role="alert">
+              <strong>Fehler beim Hinzufügen:</strong> {commitError}
+            </div>
+          {/if}
+
+          <div>
+            <h3>Quellen</h3>
+            {#each plan.matches as match (match.source)}
+              <div class="source-block">
+                <div class="source-title">
+                  <strong>{sourceLabel(match.source)}</strong>
+                  {#if match.candidates.length > 0}
+                    <span class="badge num">{match.candidates.length}</span>
+                  {/if}
+                </div>
+
+                {#if match.error}
+                  <div class="error-box" role="alert">
+                    Suche bei {sourceLabel(match.source)} fehlgeschlagen: {match.error}
+                  </div>
+                {:else if match.candidates.length === 0}
+                  <p class="muted small">
+                    Keine Treffer gefunden. Du kannst unten eine URL direkt einfügen.
+                  </p>
+                {:else}
+                  <ul class="candidate-list">
+                    {#each match.candidates as cand (cand.url)}
+                      {@const checked = selectedUrls.includes(cand.url)}
+                      {@const auto = match.autoPicked.some((a) => a.url === cand.url)}
+                      <li>
+                        <label class="candidate-row">
+                          <input
+                            type="checkbox"
+                            {checked}
+                            onchange={() => toggleCandidateUrl(cand.url)}
+                            disabled={committing}
+                          />
+                          <span class="candidate-info">
+                            <span class="candidate-main">
+                              <span>{cand.title}</span>
+                              {#if cand.year != null}
+                                <span class="muted num">({cand.year})</span>
+                              {/if}
+                              {#if cand.versionLabel}
+                                <span class="badge">{cand.versionLabel}</span>
+                              {/if}
+                              {#if auto}
+                                <span class="badge badge-accent">automatisch gewählt</span>
+                              {/if}
+                            </span>
+                            <span class="muted mono small">{cand.url}</span>
+                          </span>
+                        </label>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </div>
+            {/each}
+
+            <div class="direct-url-box">
+              <label for="direct-url-input">URL direkt einfügen</label>
+              <div class="row">
+                <input
+                  id="direct-url-input"
+                  type="url"
+                  bind:value={directUrlInput}
+                  oninput={() => (directUrlError = null)}
+                  placeholder="https://www.synchronkartei.de/film/..."
+                  disabled={committing}
+                />
+                <button
+                  type="button"
+                  class="sm"
+                  onclick={() => addDirectUrl()}
+                  disabled={committing || directUrlInput.trim() === ''}
+                >
+                  Übernehmen
+                </button>
+              </div>
+              {#if directUrlError}
+                <div class="error-box" role="alert">{directUrlError}</div>
+              {/if}
+              {#if directUrls.length > 0}
+                <ul class="direct-url-list">
+                  {#each directUrls as entry (entry.url)}
+                    <li class="row">
+                      <span class="badge">{sourceLabel(entry.source)}</span>
+                      <span class="mono small">{entry.url}</span>
+                      <button
+                        type="button"
+                        class="sm danger"
+                        onclick={() => removeDirectUrl(entry.url)}
+                        disabled={committing}
+                      >
+                        Entfernen
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          </div>
+
+          <div class="collection-box">
+            <h3>Kollektion</h3>
+            <div class="stack collection-options">
+              <label class="radio-row">
+                <input
+                  type="radio"
+                  name="add-collection"
+                  checked={collectionMode === 'none'}
+                  onchange={() => (collectionMode = 'none')}
+                  disabled={committing}
+                />
+                <span>Keine Kollektion</span>
+              </label>
+
+              {#if localCollections.length > 0}
+                <div class="radio-row">
+                  <label class="radio-inline">
+                    <input
+                      type="radio"
+                      name="add-collection"
+                      checked={collectionMode === 'existing'}
+                      onchange={() => (collectionMode = 'existing')}
+                      disabled={committing}
+                    />
+                    <span>Bestehende Kollektion:</span>
+                  </label>
+                  <select
+                    aria-label="Bestehende Kollektion auswählen"
+                    bind:value={selectedExistingCollectionId}
+                    onchange={() => (collectionMode = 'existing')}
+                    disabled={committing}
+                  >
+                    {#each localCollections as col (col.id)}
+                      <option value={String(col.id)}>{col.name}</option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
+
+              {#each plan.collectionOptions as list (list.externalId)}
+                <label class="radio-row">
+                  <input
+                    type="radio"
+                    name="add-collection"
+                    checked={collectionMode === 'tvdb' && selectedTvdbListId === list.externalId}
+                    onchange={() => {
+                      collectionMode = 'tvdb';
+                      selectedTvdbListId = list.externalId;
+                    }}
+                    disabled={committing}
+                  />
+                  <span>
+                    {list.name}
+                    <span class="badge">TVDB-Liste</span>
+                  </span>
+                </label>
+              {/each}
+            </div>
+          </div>
+
+          {#if totalSelectedMappings === 0 && directUrlInput.trim() === ''}
+            <p class="muted small">
+              Keine Quelle ausgewählt – das Werk wird zunächst ohne Besetzung angelegt.
+            </p>
+          {/if}
+
+          <div class="modal-actions">
+            <button type="submit" class="primary" disabled={committing}>
+              {committing ? 'Füge hinzu und lade Besetzung …' : 'Hinzufügen'}
+            </button>
+            <button type="button" onclick={closeDialog} disabled={committing}>Abbrechen</button>
+          </div>
+        </form>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.75rem;
+  }
+
+  .page-head h1 {
+    margin: 0;
+  }
+
+  .tvdb-search {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.85rem;
+  }
+
+  .tvdb-search input[type='search'] {
+    flex: 1 1 260px;
+    min-width: 0;
+    padding: 0.4rem 0.6rem;
+  }
+
+  .kind-toggle {
+    display: inline-flex;
+    gap: 0.25rem;
+  }
+
+  .manual-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    align-items: flex-end;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .field-grow {
+    flex: 1 1 180px;
+    min-width: 150px;
+  }
+
+  .field-year {
+    width: 6.5rem;
+  }
+
+  .field-submit {
+    margin-left: auto;
+  }
+
+  .result-meta {
+    margin-bottom: 0.35rem;
+    font-size: 0.88rem;
+  }
+
+  .hits-table .col-thumb {
+    width: 52px;
+    padding-right: 0.35rem;
+  }
+
+  .hits-table .col-year {
+    width: 5.5rem;
+    white-space: nowrap;
+  }
+
+  .hits-table .col-action {
+    width: 6.5rem;
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  .thumb {
+    width: 38px;
+    height: 54px;
+    object-fit: cover;
+    border-radius: 2px;
+    border: 1px solid var(--border-subtle);
+    display: block;
+    background: var(--surface-subtle);
+  }
+
+  .thumb-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+  }
+
+  .hit-title-line {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .hit-highlighted {
+    background: var(--accent-soft);
+  }
+
+  .hit-highlighted:hover {
+    background: var(--accent-soft);
+  }
+
+  .small {
+    font-size: 0.86rem;
+  }
+
+  /* Modal */
+
+  .modal-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 2rem 1rem;
+    overflow-y: auto;
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    cursor: default;
+  }
+
+  .modal-backdrop:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.45);
+  }
+
+  .modal {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 680px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+  }
+
+  .modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding-bottom: 0.65rem;
+    margin-bottom: 0.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .modal-title-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+  }
+
+  .modal-head h2 {
+    margin: 0 0 0.2rem;
+  }
+
+  .dialog-thumb {
+    width: 48px;
+    height: 68px;
+    object-fit: cover;
+    border-radius: 2px;
+    border: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .source-block {
+    margin-bottom: 0.75rem;
+  }
+
+  .source-title {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .candidate-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: 3px;
+  }
+
+  .candidate-list li {
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .candidate-list li:last-child {
+    border-bottom: none;
+  }
+
+  .candidate-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.45rem 0.6rem;
+    font-weight: 400;
+    cursor: pointer;
+  }
+
+  .candidate-row:hover {
+    background: var(--surface-subtle);
+  }
+
+  .candidate-row input[type='checkbox'] {
+    margin-top: 0.2rem;
+  }
+
+  .candidate-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+  }
+
+  .candidate-main {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+
+  .direct-url-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-top: 0.4rem;
+  }
+
+  .direct-url-box input[type='url'] {
+    flex: 1 1 260px;
+    min-width: 0;
+  }
+
+  .direct-url-list {
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .collection-box {
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .collection-options {
+    gap: 0.4rem;
+  }
+
+  .radio-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    font-weight: 400;
+  }
+
+  .radio-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 400;
+  }
+
+  .modal-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border);
+  }
+</style>

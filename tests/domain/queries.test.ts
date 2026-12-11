@@ -7,6 +7,7 @@ import {
   getDbSummary,
   getSpeakerView,
   getWorkView,
+  listCollections,
   searchAll
 } from '$lib/domain/queries';
 import type { RoleEntry } from '$lib/domain/types';
@@ -424,5 +425,20 @@ describe('getCharacterTargets', () => {
       targetId: s.nebenfilm,
       speakers: [{ id: s.meister, name: 'Tobias Meister' }]
     });
+  });
+});
+
+describe('listCollections', () => {
+  it('returns collections sorted case-insensitively by name', async () => {
+    const db = await createTestDb();
+    expect(await listCollections(db)).toEqual([]);
+    const starWars = await createCollection(db, 'Star Wars');
+    const anime = await createCollection(db, 'anime');
+    const marvel = await createCollection(db, 'Marvel');
+    expect(await listCollections(db)).toEqual([
+      { id: anime, name: 'anime' },
+      { id: marvel, name: 'Marvel' },
+      { id: starWars, name: 'Star Wars' }
+    ]);
   });
 });
