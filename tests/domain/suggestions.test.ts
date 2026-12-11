@@ -47,7 +47,13 @@ function ani(roleName: string, speakerName: string, position: number): SourceCre
 let urlCounter = 0;
 
 /** Legt eine Zuordnung der Quelle an und importiert die Besetzung über einen Fake-Adapter. */
-async function importSource(db: Db, source: SourceId, workId: number, credits: SourceCredit[]): Promise<number> {
+async function importSource(
+  db: Db,
+  source: SourceId,
+  workId: number,
+  credits: SourceCredit[],
+  versionLabel: string | null = null
+): Promise<number> {
   const url =
     source === 'anisearch'
       ? `https://www.anisearch.de/anime/${++urlCounter}`
@@ -57,7 +63,7 @@ async function importSource(db: Db, source: SourceId, workId: number, credits: S
     id: source,
     kinds: ['film', 'serie'],
     search: async () => [],
-    fetchWork: async () => ({ title: 'Werk', year: null, versionLabel: null, credits })
+    fetchWork: async () => ({ title: 'Werk', year: null, versionLabel, credits })
   };
   const r = await importMapping(db, { [source]: adapter }, mappingId);
   expect(r.error).toBeNull();
@@ -109,6 +115,26 @@ describe('roleSuggestions', () => {
     expect([s[0].from.name, s[0].to.name].sort()).toEqual(['Hershel Layton', 'Professor Layton']);
   });
 
+  it('no collection suggestion for roles one mapping lists together', async () => {
+    const db = await createTestDb();
+    const coll = await createCollection(db, 'Layton');
+    const a = await createWork(db, { type: 'spiel', title: 'A' });
+    await setWorkCollection(db, a, coll);
+    await importSource(db, 'synchronkartei', a, [sk('Wache 1', 'Peter Müller', 1), sk('Wache 2', 'Peter Müller', 2)]);
+    expect(await roleSuggestions(db)).toEqual([]);
+  });
+
+  it('role reason names the versions of different Synchronkartei mappings', async () => {
+    const db = await createTestDb();
+    const w = await createWork(db, { type: 'film', title: 'Film' });
+    await importSource(db, 'synchronkartei', w, [sk('Ernest', 'Alexander Merbeth', 1)], 'Kinofassung');
+    await importSource(db, 'synchronkartei', w, [sk('Ernest Drowrig', 'Alexander Merbeth', 1)], 'Neusynchro');
+    const s = await roleSuggestions(db);
+    expect(s).toHaveLength(1);
+    expect(s[0].reason).toContain('Kinofassung');
+    expect(s[0].reason).toContain('Neusynchro');
+  });
+
   it('no role suggestion across different collections', async () => {
     const db = await createTestDb();
     const c1 = await createCollection(db, 'Layton 1');
@@ -133,7 +159,24 @@ describe('roleSuggestions', () => {
   });
 });
 
+const dummies = new WeakMap<Db, { work: number; character: number }>();
+
+/** Eigenes Dummy-Werk mit einer Dummy-Rolle für Sprecher-Fixtures. */
+async function dummy(db: Db): Promise<{ work: number; character: number }> {
+  let d = dummies.get(db);
+  if (!d) {
+    const work = await createWork(db, { type: 'film', title: 'Dummy' });
+    const character = (
+      await db.execute('INSERT INTO character (scope, name, norm_name) VALUES (?, ?, ?)', [`w:${work}`, 'R', 'r'])
+    ).lastInsertId;
+    d = { work, character };
+    dummies.set(db, d);
+  }
+  return d;
+}
+
 async function addSpeaker(db: Db, name: string, credits = 1, source = 'synchronkartei'): Promise<number> {
+  const d = await dummy(db);
   const id = (await db.execute('INSERT INTO speaker (name, norm_name) VALUES (?, ?)', [name, normName(name)]))
     .lastInsertId;
   await db.execute('INSERT INTO speaker_ref (speaker_id, source, url) VALUES (?, ?, ?)', [
@@ -143,8 +186,8 @@ async function addSpeaker(db: Db, name: string, credits = 1, source = 'synchronk
   ]);
   for (let i = 0; i < credits; i++) {
     await db.execute(
-      `INSERT INTO credit (work_id, mapping_id, character_id, speaker_id, raw_role, raw_speaker) VALUES (1, NULL, 1, ?, 'R', ?)`,
-      [id, name]
+      `INSERT INTO credit (work_id, mapping_id, character_id, speaker_id, raw_role, raw_speaker) VALUES (?, NULL, ?, ?, 'R', ?)`,
+      [d.work, d.character, id, name]
     );
   }
   return id;
@@ -160,6 +203,17 @@ describe('speakerSuggestions', () => {
     expect(s[0].key).toBe(`${a}-${b}`);
     expect(s[0].keep).toEqual({ id: a, name: 'Tobias Meister', credits: 3, sources: ['synchronkartei'] });
     expect(s[0].merge).toEqual({ id: b, name: 'Tobias Meiser', credits: 1, sources: ['anisearch'] });
+  });
+
+  it('counts only visible credits', async () => {
+    const db = await createTestDb();
+    const a = await addSpeaker(db, 'Tobias Meister', 2);
+    await addSpeaker(db, 'Tobias Meiser', 1);
+    await db.execute('UPDATE credit SET hidden = 1 WHERE id = (SELECT MIN(id) FROM credit WHERE speaker_id = ?)', [a]);
+    const [s] = await speakerSuggestions(db);
+    expect(s.keep.id).toBe(a);
+    expect(s.keep.credits).toBe(1);
+    expect(s.merge.credits).toBe(1);
   });
 
   it('suggests names with swapped parts', async () => {
@@ -246,6 +300,76 @@ describe('collectionSuggestions', () => {
     await importSource(db, 'synchronkartei', a, [sk('X', 'Tobias Meister', 1)]);
     await importSource(db, 'synchronkartei', b, [sk('Z', 'Tobias Meister', 1)]);
     expect(await collectionSuggestions(db)).toEqual([]);
+  });
+
+  it('needs prominent speakers for a match without a shared word', async () => {
+    const db = await createTestDb();
+    const extras = (n: number, from: number) =>
+      Array.from({ length: n }, (_, i) => sk(`R${i}`, `Person ${from + i}`, i + 1));
+    const a = await createWork(db, { type: 'film', title: 'Alpha' });
+    const b = await createWork(db, { type: 'film', title: 'Beta' });
+    // Beide gemeinsamen Sprecher stehen in beiden Werken erst ab Position 9, ohne Hauptrolle.
+    await importSource(db, 'synchronkartei', a, [
+      ...extras(8, 0),
+      sk('X', 'Tobias Meister', 9),
+      sk('Y', 'Katrin Fröhlich', 10)
+    ]);
+    await importSource(db, 'synchronkartei', b, [
+      ...extras(8, 100),
+      sk('Z', 'Tobias Meister', 9),
+      sk('W', 'Katrin Fröhlich', 10)
+    ]);
+    expect(await collectionSuggestions(db)).toEqual([]);
+  });
+
+  it('collection title words come only from the collection name', async () => {
+    const db = await createTestDb();
+    const coll = await createCollection(db, 'Reihe');
+    const a = await createWork(db, { type: 'film', title: 'Ghibli Totoro' });
+    await setWorkCollection(db, a, coll);
+    await importSource(db, 'synchronkartei', a, [sk('X', 'Tobias Meister', 1)]);
+    const b = await createWork(db, { type: 'film', title: 'Ghibli Chihiro' });
+    await importSource(db, 'synchronkartei', b, [sk('Z', 'Tobias Meister', 1)]);
+    expect(await collectionSuggestions(db)).toEqual([]);
+  });
+
+  it('stays fast and caps suggestions at 3 per work', async () => {
+    const db = await createTestDb();
+    const speakers: number[] = [];
+    for (let i = 0; i < 25; i++) {
+      speakers.push(
+        (await db.execute('INSERT INTO speaker (name, norm_name) VALUES (?, ?)', [`S${i}`, `s${i}`])).lastInsertId
+      );
+    }
+    for (let w = 0; w < 500; w++) {
+      const work = await createWork(db, { type: 'film', title: `Werk ${w}` });
+      const ch = (
+        await db.execute('INSERT INTO character (scope, name, norm_name) VALUES (?, ?, ?)', [`w:${work}`, 'R', 'r'])
+      ).lastInsertId;
+      // 5 Vielsprecher in je 200 Werken, dazu 2 Gruppensprecher je Block von 25 Werken.
+      const sp = [0, 1, 2, 3, 4].filter((h) => (w + h * 60) % 500 < 200).map((h) => speakers[h]);
+      const block = Math.floor(w / 25);
+      sp.push(speakers[5 + (block % 20)]);
+      if (block < 20) sp.push(speakers[5 + ((block + 1) % 20)]);
+      for (const [pos, s] of sp.entries()) {
+        await db.execute(
+          `INSERT INTO credit (work_id, mapping_id, character_id, speaker_id, raw_role, raw_speaker, is_main, position)
+           VALUES (?, NULL, ?, ?, 'R', 'S', 1, ?)`,
+          [work, ch, s, pos]
+        );
+      }
+    }
+    const t0 = performance.now();
+    const s = await collectionSuggestions(db);
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(s.length).toBeGreaterThan(0);
+    const perWork = new Map<number, number>();
+    for (const x of s) {
+      for (const id of x.target.type === 'work' ? [x.work.id, x.target.id] : [x.work.id]) {
+        perWork.set(id, (perWork.get(id) ?? 0) + 1);
+      }
+    }
+    expect(Math.max(...perWork.values())).toBeLessThanOrEqual(3);
   });
 
   it('never suggests for works already in a collection', async () => {
