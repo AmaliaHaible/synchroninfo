@@ -150,13 +150,21 @@ export function createTvdbClient(
       const res = await get<{ data: ListExtended }>(`/lists/${encodeURIComponent(listId)}/extended`);
       const hits: MetaHit[] = [];
       for (const e of res.data.entities ?? []) {
-        const kind = e.movieId != null ? 'movie' : e.seriesId != null ? 'series' : null;
+        const kind = e.movieId ? 'movie' : e.seriesId ? 'series' : null;
         if (!kind) continue;
         const id = String(kind === 'movie' ? e.movieId : e.seriesId);
         // Ein Aufruf liefert Name, Jahr, Bild und (mit meta=translations) den deutschen Titel.
-        const rec = (
-          await get<{ data: ExtendedRecord }>(`/${segment(kind)}/${id}/extended?meta=translations`)
-        ).data;
+        let rec: ExtendedRecord;
+        try {
+          rec = (
+            await get<{ data: ExtendedRecord }>(
+              `/${segment(kind)}/${id}/extended?meta=translations&short=true`
+            )
+          ).data;
+        } catch (err) {
+          if (err instanceof HttpError && err.status === 404) continue;
+          throw err;
+        }
         if (!rec.name) continue;
         const german = rec.translations?.nameTranslations?.find((t) => t.language === GERMAN)?.name;
         hits.push(makeHit(kind, id, rec.name, german, rec.year, rec.image));

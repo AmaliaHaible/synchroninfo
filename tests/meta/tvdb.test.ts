@@ -166,6 +166,59 @@ describe('tvdb client', () => {
       }
     ]);
   });
+
+  it('listMembers requests short records', async () => {
+    const { fetcher, calls } = fakeFetcher({
+      '/login': fx('login'),
+      '/lists/111/extended': fx('list-extended'),
+      '/movies/5678/extended': fx('member-movie-5678'),
+      '/series/4321/extended': fx('member-series-4321')
+    });
+    await createTvdbClient(fetcher, key).listMembers('111');
+    const member = calls.find((c) => c.url.includes('/movies/5678/extended'))!;
+    expect(member.url).toContain('meta=translations');
+    expect(member.url).toContain('short=true');
+  });
+
+  it('listMembers skips members that are gone (404) but rethrows other errors', async () => {
+    const routes = {
+      '/login': fx('login'),
+      '/lists/111/extended': fx('list-extended'),
+      '/movies/5678/extended': () => new HttpError(404, 'x'),
+      '/series/4321/extended': fx('member-series-4321')
+    };
+    const { fetcher } = fakeFetcher(routes);
+    const members = await createTvdbClient(fetcher, key).listMembers('111');
+    expect(members.map((m) => m.externalId)).toEqual(['4321']);
+
+    const failing = fakeFetcher({
+      ...routes,
+      '/movies/5678/extended': () => new HttpError(500, 'x')
+    });
+    await expect(createTvdbClient(failing.fetcher, key).listMembers('111')).rejects.toMatchObject({
+      status: 500
+    });
+  });
+
+  it('listMembers treats id 0 like null', async () => {
+    const { fetcher, calls } = fakeFetcher({
+      '/login': fx('login'),
+      '/lists/111/extended': {
+        data: {
+          entities: [
+            { order: 0, movieId: 0, seriesId: null },
+            { order: 1, movieId: 0, seriesId: 4321 },
+            { order: 2, movieId: null, seriesId: 0 }
+          ]
+        }
+      },
+      '/series/4321/extended': fx('member-series-4321')
+    });
+    const members = await createTvdbClient(fetcher, key).listMembers('111');
+    expect(members.map((m) => `${m.kind}:${m.externalId}`)).toEqual(['series:4321']);
+    expect(calls.some((c) => c.url.includes('/movies/'))).toBe(false);
+    expect(calls.some((c) => c.url.includes('/series/0'))).toBe(false);
+  });
 });
 
 describe('settings', () => {
