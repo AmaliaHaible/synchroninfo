@@ -1,2 +1,92 @@
+import type { SourceId, WorkKind } from '$lib/sources/types';
+
 /** Geltungsbereich von Rollen: 'c:<collection_id>' oder 'w:<work_id>' (Werk ohne Kollektion). */
 export type Scope = string;
+
+export interface WorkRef {
+  id: number;
+  title: string;
+  year: number | null;
+  type: WorkKind;
+}
+
+/** Eine Rolle eines Sprechers mit den zugehörigen Werken (innerhalb einer Kollektion einmal). */
+export interface RoleEntry {
+  characterId: number;
+  characterName: string;
+  collectionId: number | null;
+  collectionName: string | null;
+  isMain: boolean;
+  works: WorkRef[];
+  versionLabels: string[];
+}
+
+export interface TypeGroups {
+  film: RoleEntry[];
+  serie: RoleEntry[];
+  spiel: RoleEntry[];
+}
+
+export interface SpeakerView {
+  id: number;
+  name: string;
+  refs: { id: number; source: SourceId; url: string }[];
+  known: RoleEntry[];
+  seen: TypeGroups;
+  other: TypeGroups;
+}
+
+export interface WorkRow {
+  id: number;
+  type: WorkKind;
+  title: string;
+  original_title: string | null;
+  year: number | null;
+  image_url: string | null;
+  tvdb_id: string | null;
+  tvdb_kind: 'movie' | 'series' | null;
+  seen: number;
+  collection_id: number | null;
+  my_version_mapping_id: number | null;
+  manual: number;
+}
+
+export interface WorkView {
+  work: WorkRow;
+  collection: { id: number; name: string } | null;
+  mappings: {
+    id: number;
+    source: SourceId;
+    url: string;
+    versionLabel: string | null;
+    lastFetchedAt: string | null;
+    lastError: string | null;
+  }[];
+  credits: {
+    id: number;
+    characterId: number;
+    characterName: string;
+    speakerId: number;
+    speakerName: string;
+    isMain: boolean;
+    hidden: boolean;
+    manual: boolean;
+    versionLabel: string | null;
+    known: boolean;
+  }[];
+}
+
+export interface CollectionView {
+  id: number;
+  name: string;
+  refs: { provider: string; externalId: string; name: string }[];
+  works: (WorkRef & { seen: boolean; mappingCount: number; lastError: string | null })[];
+  characters: { id: number; name: string; speakers: { id: number; name: string; known: boolean }[]; works: WorkRef[] }[];
+}
+
+export interface SearchHit {
+  kind: 'speaker' | 'character' | 'work' | 'collection';
+  id: number;
+  label: string;
+  sub: string | null;
+}
