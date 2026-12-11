@@ -2290,7 +2290,7 @@
                     {/if}
                   {:else if details.length > 0 || row.note != null}
                     <div class="role-details muted">
-                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span aria-hidden="true"> — </span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
+                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span>{' — '}</span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
                     </div>
                   {/if}
                   {#if row.correctedFrom != null}
@@ -2387,7 +2387,7 @@
                   <a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a>
                   {#if details.length > 0 || row.note != null}
                     <div class="role-details muted">
-                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span aria-hidden="true"> — </span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
+                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span>{' — '}</span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
                     </div>
                   {/if}
                   {#if row.correctedFrom != null}
@@ -2750,10 +2750,6 @@
     flex: 1 1 160px;
     min-width: 120px;
     padding: 0.2rem 0.45rem;
-  }
-
-  .merge-hint {
-    margin-top: 0.3rem;
   }
 
   .merged-section {
