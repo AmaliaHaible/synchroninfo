@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
+  import Icon from '$lib/components/Icon.svelte';
   import { importMapping, refreshWork, type ImportResult } from '$lib/domain/importer';
   import { getWorkView, listCollections, type WorkView } from '$lib/domain/queries';
   import {
@@ -14,6 +15,7 @@
     setCreditOverride,
     setKnown,
     setMyVersion,
+    setReleaseDate,
     setSeen,
     setWorkCollection
   } from '$lib/domain/works';
@@ -53,6 +55,12 @@
   let busyCreditId = $state<number | null>(null);
   let deletingWork = $state(false);
 
+  // Erscheinungsdatum bearbeiten (nur manuelle Werke)
+  let editingReleaseDate = $state(false);
+  let releaseDateInput = $state('');
+  let savingReleaseDate = $state(false);
+  let releaseDateError = $state<string | null>(null);
+
   // Kollektion ändern
   let editingCollection = $state(false);
   let loadingCollections = $state(false);
@@ -86,12 +94,26 @@
   const visibleCredits = $derived(view ? view.credits.filter((c) => !c.hidden) : []);
   const hiddenCredits = $derived(view ? view.credits.filter((c) => c.hidden) : []);
   const isSeen = $derived(view ? view.work.seen === 1 : false);
+  const hasMultipleVersions = $derived(view != null && view.mappings.length >= 2);
+  const canBackfillReleaseDate = $derived(
+    view != null &&
+      view.work.tvdb_id != null &&
+      view.work.tvdb_kind != null &&
+      view.work.release_date == null
+  );
 
   function formatDateTime(iso: string | null): string {
     if (!iso) return 'Noch nicht abgerufen';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
     return dateFormatter.format(d);
+  }
+
+  function formatReleaseDate(iso: string | null): string | null {
+    if (!iso) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (!match) return iso;
+    return `${match[3]}.${match[2]}.${match[1]}`;
   }
 
   async function reloadWork(id: number): Promise<void> {
@@ -108,6 +130,9 @@
     actionError = null;
     statusMessage = null;
     statusKind = 'success';
+    editingReleaseDate = false;
+    releaseDateInput = '';
+    releaseDateError = null;
     editingCollection = false;
     collectionError = null;
     newCollectionName = '';
@@ -152,6 +177,56 @@
       cancelled = true;
     };
   });
+
+  // ---------- Erscheinungsdatum (manuelle Werke) ----------
+
+  function openReleaseDateEditor() {
+    if (!view || view.work.manual !== 1) return;
+    releaseDateError = null;
+    releaseDateInput = view.work.release_date ?? '';
+    editingReleaseDate = true;
+  }
+
+  function cancelReleaseDateEdit() {
+    if (savingReleaseDate) return;
+    editingReleaseDate = false;
+    releaseDateError = null;
+  }
+
+  async function saveReleaseDateValue(nextDate: string | null) {
+    if (workId == null || savingReleaseDate) return;
+    const id = workId;
+    releaseDateError = null;
+    actionError = null;
+    savingReleaseDate = true;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await setReleaseDate(db, id, nextDate);
+      });
+      await reloadWork(id);
+      editingReleaseDate = false;
+    } catch (e) {
+      releaseDateError = errorMessage(e);
+    } finally {
+      savingReleaseDate = false;
+    }
+  }
+
+  async function onSaveReleaseDate(event: SubmitEvent) {
+    event.preventDefault();
+    const trimmed = releaseDateInput.trim();
+    if (trimmed !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      releaseDateError =
+        'Bitte ein gültiges Datum im Format JJJJ-MM-TT wählen oder das Feld leer lassen.';
+      return;
+    }
+    await saveReleaseDateValue(trimmed === '' ? null : trimmed);
+  }
+
+  async function onClearReleaseDate() {
+    await saveReleaseDateValue(null);
+  }
 
   // ---------- Gesehen ----------
 
@@ -269,18 +344,25 @@
   async function onRefresh() {
     if (workId == null || refreshing) return;
     const id = workId;
+    const hadReleaseDate = view?.work.release_date != null;
     actionError = null;
     statusMessage = null;
     refreshing = true;
     try {
       const results = await serialize(async () => {
-        const { db, adapters } = await getServices();
-        return refreshWork(db, adapters, id);
+        const { db, adapters, tvdb } = await getServices();
+        return refreshWork(db, adapters, id, tvdb);
       });
       await reloadWork(id);
-      const summary = summarizeRefresh(results);
-      statusKind = summary.kind;
-      statusMessage = summary.text;
+      const filledReleaseDate = !hadReleaseDate && view?.work.release_date != null;
+      if (results.length === 0 && filledReleaseDate) {
+        statusKind = 'success';
+        statusMessage = 'Erscheinungsdatum über TVDB ergänzt.';
+      } else {
+        const summary = summarizeRefresh(results);
+        statusKind = summary.kind;
+        statusMessage = summary.text;
+      }
     } catch (e) {
       actionError = errorMessage(e);
     } finally {
@@ -605,11 +687,77 @@
             <span class="muted num">({view.work.year})</span>
           {/if}
         </h1>
+        {#if view.work.release_date}
+          <span class="release-date muted small num" title="Erscheinungsdatum">
+            {formatReleaseDate(view.work.release_date)}
+          </span>
+        {/if}
+        {#if view.work.manual === 1 && !editingReleaseDate}
+          {#if view.work.release_date}
+            <button
+              type="button"
+              class="icon-btn icon-inline"
+              title="Erscheinungsdatum ändern"
+              aria-label="Erscheinungsdatum ändern"
+              onclick={openReleaseDateEditor}
+            >
+              <Icon name="pencil" size={13} />
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="sm"
+              title="Erscheinungsdatum eintragen"
+              aria-label="Erscheinungsdatum eintragen"
+              onclick={openReleaseDateEditor}
+            >
+              Erscheinungsdatum
+            </button>
+          {/if}
+        {/if}
         <span class="badge">{workKindLabel(view.work.type)}</span>
         {#if view.work.manual === 1}
           <span class="badge">Manuell</span>
         {/if}
       </div>
+
+      {#if editingReleaseDate && view.work.manual === 1}
+        <div class="meta-line">
+          <label class="muted" for="work-release-date">Erscheinungsdatum:</label>
+          <form class="inline-form" onsubmit={onSaveReleaseDate}>
+            <input
+              id="work-release-date"
+              type="date"
+              bind:value={releaseDateInput}
+              disabled={savingReleaseDate}
+            />
+            <button type="submit" class="sm primary" disabled={savingReleaseDate}>
+              {savingReleaseDate ? 'Speichere …' : 'Speichern'}
+            </button>
+            {#if view.work.release_date}
+              <button
+                type="button"
+                class="sm"
+                onclick={onClearReleaseDate}
+                disabled={savingReleaseDate}
+              >
+                Entfernen
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="sm"
+              onclick={cancelReleaseDateEdit}
+              disabled={savingReleaseDate}
+            >
+              Abbrechen
+            </button>
+          </form>
+        </div>
+        {#if releaseDateError}
+          <div class="error-box" role="alert">{releaseDateError}</div>
+        {/if}
+      {/if}
 
       {#if view.work.original_title}
         <p class="muted orig-title">Originaltitel: {view.work.original_title}</p>
@@ -689,7 +837,7 @@
           type="button"
           class="primary sm"
           onclick={onRefresh}
-          disabled={refreshing || view.mappings.length === 0}
+          disabled={refreshing || (view.mappings.length === 0 && !canBackfillReleaseDate)}
         >
           {refreshing ? 'Aktualisiere …' : 'Aktualisieren'}
         </button>
@@ -719,8 +867,13 @@
   <!-- Quellen -->
   <section class="section">
     <div class="section-heading">
-      <span>Quellen <span class="badge num">{view.mappings.length}</span></span>
-      {#if view.work.my_version_mapping_id != null}
+      <span>
+        {view.mappings.length === 1 ? 'Quelle' : 'Quellen'}
+        {#if view.mappings.length !== 1}
+          <span class="badge num">{view.mappings.length}</span>
+        {/if}
+      </span>
+      {#if hasMultipleVersions && view.work.my_version_mapping_id != null}
         <button
           type="button"
           class="sm"
@@ -736,6 +889,51 @@
       <p class="muted">
         Noch keine Quellen verknüpft. Unten kannst du eine Synchronkartei-URL hinzufügen.
       </p>
+    {:else if !hasMultipleVersions}
+      {@const m = view.mappings[0]}
+      <div class="compact-source panel">
+        <div class="compact-source-main">
+          <strong>{sourceLabel(m.source)}</strong>
+          <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono small url-cell">
+            {m.url}
+          </a>
+          <span class="muted small num">· {formatDateTime(m.lastFetchedAt)}</span>
+        </div>
+        <div class="compact-source-actions">
+          {#if confirmRemoveMappingId === m.id}
+            <button
+              type="button"
+              class="sm danger"
+              onclick={() => onRemoveMapping(m.id)}
+              disabled={busyMappingId === m.id}
+            >
+              {busyMappingId === m.id ? 'Entferne …' : 'Wirklich entfernen'}
+            </button>
+            <button
+              type="button"
+              class="sm"
+              onclick={() => (confirmRemoveMappingId = null)}
+              disabled={busyMappingId === m.id}
+            >
+              Abbrechen
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="sm danger"
+              onclick={() => (confirmRemoveMappingId = m.id)}
+              disabled={busyMappingId != null}
+            >
+              Entfernen
+            </button>
+          {/if}
+        </div>
+        {#if m.lastError}
+          <div class="inline-error small compact-source-error" role="alert">
+            Fehler: {m.lastError}
+          </div>
+        {/if}
+      </div>
     {:else}
       <table class="sources-table">
         <thead>
@@ -753,7 +951,16 @@
             <tr>
               <td>
                 <div><strong>{sourceLabel(m.source)}</strong></div>
-                <div class="mono small muted url-cell">{m.url}</div>
+                <div>
+                  <a
+                    href={m.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="mono small url-cell"
+                  >
+                    {m.url}
+                  </a>
+                </div>
                 {#if m.lastError}
                   <div class="inline-error small" role="alert">Fehler: {m.lastError}</div>
                 {/if}
@@ -845,8 +1052,10 @@
           <tr>
             <th>Rolle</th>
             <th>Sprecher</th>
-            <th>Fassung</th>
-            <th class="col-credit-actions">Aktionen</th>
+            {#if hasMultipleVersions}
+              <th>Fassung</th>
+            {/if}
+            <th class="col-credit-actions"><span class="sr-only">Aktionen</span></th>
           </tr>
         </thead>
         <tbody>
@@ -876,62 +1085,76 @@
                     <div class="inline-error small" role="alert">{renameError}</div>
                   {/if}
                 {:else}
-                  <span class="role-name">{c.characterName}</span>
-                  {#if c.isMain}
-                    <span class="badge badge-accent">Hauptrolle</span>
+                  <div class="role-cell">
+                    <button
+                      type="button"
+                      class="icon-btn icon-main"
+                      class:is-active={c.isMain}
+                      aria-pressed={c.isMain}
+                      title={c.isMain ? 'Hauptrolle – als Nebenrolle markieren' : 'Als Hauptrolle markieren'}
+                      aria-label={c.isMain
+                        ? `${c.characterName}: Hauptrolle – als Nebenrolle markieren`
+                        : `${c.characterName}: Als Hauptrolle markieren`}
+                      onclick={() => onToggleMain(c)}
+                      disabled={rowBusy}
+                    >
+                      <Icon name={c.isMain ? 'star-filled' : 'star'} size={14} />
+                    </button>
+                    <span class="role-name">{c.characterName}</span>
+                    <button
+                      type="button"
+                      class="icon-btn icon-rename"
+                      title="Rolle umbenennen"
+                      aria-label={`Rolle „${c.characterName}“ umbenennen`}
+                      onclick={() => startRename(c)}
+                      disabled={rowBusy || renameSaving}
+                    >
+                      <Icon name="pencil" size={13} />
+                    </button>
+                  </div>
+                {/if}
+              </td>
+              <td>
+                <div class="speaker-cell">
+                  <a href={`/sprecher/${c.speakerId}`}>{c.speakerName}</a>
+                  <button
+                    type="button"
+                    class="icon-btn icon-known"
+                    class:is-active={c.known}
+                    aria-pressed={c.known}
+                    title={c.known ? 'Kenne ich – Markierung entfernen' : 'Als „Kenne ich“ markieren'}
+                    aria-label={c.known
+                      ? `${c.speakerName} als ${c.characterName}: Kenne ich – Markierung entfernen`
+                      : `${c.speakerName} als ${c.characterName} als „Kenne ich“ markieren`}
+                    onclick={() => onToggleKnown(c)}
+                    disabled={rowBusy}
+                  >
+                    <Icon name={c.known ? 'star-filled' : 'star'} size={14} />
+                  </button>
+                </div>
+              </td>
+              {#if hasMultipleVersions}
+                <td>
+                  {#if c.manual}
+                    <span class="badge">Manuell</span>
+                  {:else if c.versionLabel}
+                    {c.versionLabel}
+                  {:else}
+                    <span class="muted">–</span>
                   {/if}
-                {/if}
-              </td>
-              <td>
-                <a href={`/sprecher/${c.speakerId}`}>{c.speakerName}</a>
-              </td>
-              <td>
-                {#if c.manual}
-                  <span class="badge">Manuell</span>
-                {:else if c.versionLabel}
-                  {c.versionLabel}
-                {:else}
-                  <span class="muted">–</span>
-                {/if}
-              </td>
+                </td>
+              {/if}
               <td class="col-credit-actions">
                 <div class="row action-row">
                   <button
                     type="button"
-                    class="sm"
-                    class:active-known={c.known}
-                    aria-pressed={c.known}
-                    onclick={() => onToggleKnown(c)}
-                    disabled={rowBusy}
-                  >
-                    {c.known ? '★ Kenne ich' : 'Kenne ich'}
-                  </button>
-                  <button
-                    type="button"
-                    class="sm"
-                    class:active-main={c.isMain}
-                    aria-pressed={c.isMain}
-                    onclick={() => onToggleMain(c)}
-                    disabled={rowBusy}
-                    title={c.isMain ? 'Als Nebenrolle markieren' : 'Als Hauptrolle markieren'}
-                  >
-                    Hauptrolle
-                  </button>
-                  <button
-                    type="button"
-                    class="sm"
-                    onclick={() => startRename(c)}
-                    disabled={rowBusy || renameSaving}
-                  >
-                    Umbenennen
-                  </button>
-                  <button
-                    type="button"
-                    class="sm"
+                    class="icon-btn icon-hide"
+                    title="Eintrag ausblenden"
+                    aria-label={`${c.characterName} (${c.speakerName}) ausblenden`}
                     onclick={() => onHideCredit(c)}
                     disabled={rowBusy}
                   >
-                    Ausblenden
+                    <Icon name="eye" size={14} />
                   </button>
                   {#if c.manual}
                     <button
@@ -959,34 +1182,40 @@
             <tr>
               <th>Rolle</th>
               <th>Sprecher</th>
-              <th>Fassung</th>
-              <th class="col-credit-actions">Aktionen</th>
+              {#if hasMultipleVersions}
+                <th>Fassung</th>
+              {/if}
+              <th class="col-credit-actions"><span class="sr-only">Aktionen</span></th>
             </tr>
           </thead>
           <tbody>
             {#each hiddenCredits as c (c.id)}
               {@const rowBusy = busyCreditId === c.id || refreshing || addingUrl || busyMappingId != null}
-              <tr class="muted">
+              <tr class="hidden-row">
                 <td>{c.characterName}</td>
                 <td><a href={`/sprecher/${c.speakerId}`}>{c.speakerName}</a></td>
-                <td>
-                  {#if c.manual}
-                    <span class="badge">Manuell</span>
-                  {:else if c.versionLabel}
-                    {c.versionLabel}
-                  {:else}
-                    –
-                  {/if}
-                </td>
+                {#if hasMultipleVersions}
+                  <td>
+                    {#if c.manual}
+                      <span class="badge">Manuell</span>
+                    {:else if c.versionLabel}
+                      {c.versionLabel}
+                    {:else}
+                      –
+                    {/if}
+                  </td>
+                {/if}
                 <td class="col-credit-actions">
                   <div class="row action-row">
                     <button
                       type="button"
-                      class="sm"
+                      class="icon-btn icon-restore"
+                      title="Eintrag wieder einblenden"
+                      aria-label={`${c.characterName} (${c.speakerName}) wieder einblenden`}
                       onclick={() => onRestoreCredit(c)}
                       disabled={rowBusy}
                     >
-                      Wiederherstellen
+                      <Icon name="eye-off" size={14} />
                     </button>
                     {#if c.manual}
                       <button
@@ -1127,6 +1356,10 @@
     margin: 0;
   }
 
+  .release-date {
+    white-space: nowrap;
+  }
+
   .orig-title {
     margin: 0;
     font-size: 0.92rem;
@@ -1144,6 +1377,16 @@
     align-items: center;
     gap: 0.35rem;
     flex-wrap: wrap;
+  }
+
+  .inline-form input[type='date'] {
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0.2rem 0.45rem;
+    line-height: 1.35;
   }
 
   .header-controls {
@@ -1173,6 +1416,36 @@
   .inline-error {
     color: var(--danger);
     margin-top: 0.2rem;
+  }
+
+  .compact-source {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.45rem 0.7rem;
+  }
+
+  .compact-source-main {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .compact-source-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-shrink: 0;
+  }
+
+  .compact-source-error {
+    flex: 1 0 100%;
+    margin-top: 0.1rem;
   }
 
   .sources-table .col-my-version {
@@ -1206,6 +1479,16 @@
     min-width: 0;
   }
 
+  .cast-table {
+    --star-known: #b45309;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .cast-table {
+      --star-known: #f5b82e;
+    }
+  }
+
   .cast-table .col-credit-actions {
     width: 1%;
     white-space: nowrap;
@@ -1214,6 +1497,10 @@
   .action-row {
     flex-wrap: nowrap;
     gap: 0.3rem;
+  }
+
+  .col-credit-actions .action-row {
+    justify-content: flex-end;
   }
 
   .main-role .role-name {
@@ -1228,9 +1515,11 @@
     min-width: 180px;
   }
 
-  .col-role .badge {
-    margin-left: 0.35rem;
-    font-weight: 400;
+  .role-cell,
+  .speaker-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
   }
 
   .rename-form {
@@ -1246,26 +1535,93 @@
     padding: 0.2rem 0.45rem;
   }
 
-  button.active-known {
-    background: var(--ok-bg);
-    border-color: var(--ok-border);
-    color: var(--ok);
+  button.icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text-muted);
+    line-height: 1;
+    flex-shrink: 0;
   }
 
-  button.active-known:hover:not(:disabled) {
-    background: var(--ok-bg);
-    color: var(--ok);
+  button.icon-btn:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    border-color: var(--border-subtle);
   }
 
-  button.active-main {
-    background: var(--accent-soft);
-    border-color: var(--accent);
+  button.icon-btn:disabled {
+    opacity: 0.35;
+  }
+
+  button.icon-inline {
+    align-self: center;
+    opacity: 0.7;
+  }
+
+  button.icon-inline:hover:not(:disabled) {
+    color: var(--text);
+    opacity: 1;
+  }
+
+  button.icon-main {
+    opacity: 0.55;
+  }
+
+  button.icon-main.is-active {
     color: var(--accent);
+    opacity: 1;
   }
 
-  button.active-main:hover:not(:disabled) {
-    background: var(--accent-soft);
+  button.icon-main:hover:not(:disabled) {
     color: var(--accent);
+    opacity: 1;
+  }
+
+  button.icon-known {
+    opacity: 0.55;
+  }
+
+  button.icon-known.is-active {
+    color: var(--star-known);
+    opacity: 1;
+  }
+
+  button.icon-known:hover:not(:disabled) {
+    color: var(--star-known);
+    opacity: 1;
+  }
+
+  button.icon-rename {
+    opacity: 0.6;
+  }
+
+  button.icon-rename:hover:not(:disabled) {
+    color: var(--text);
+    opacity: 1;
+  }
+
+  button.icon-hide {
+    opacity: 0.65;
+  }
+
+  button.icon-hide:hover:not(:disabled) {
+    color: var(--text);
+    opacity: 1;
+  }
+
+  button.icon-restore {
+    opacity: 0.9;
+  }
+
+  button.icon-restore:hover:not(:disabled) {
+    color: var(--text);
+    opacity: 1;
   }
 
   .hidden-credits {
@@ -1282,6 +1638,19 @@
 
   .hidden-table {
     margin-top: 0.4rem;
+  }
+
+  tr.hidden-row {
+    color: var(--text-muted);
+    opacity: 0.72;
+  }
+
+  tr.hidden-row a {
+    color: var(--text-muted);
+  }
+
+  tr.hidden-row:hover {
+    opacity: 0.95;
   }
 
   .manual-credit-form {
