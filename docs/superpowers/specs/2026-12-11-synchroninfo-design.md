@@ -64,9 +64,9 @@ Der Nutzer hat sich für Tauri entschieden.
 | Zweck | Quelle | Anmerkung |
 |---|---|---|
 | Suche & Metadaten Filme/Serien | TVDB v4 API | deutsche + englische Titel, Jahr, Bild; Kollektionen/Listen als Gruppierungsvorschlag |
-| Suche & Metadaten Spiele | IGDB (Twitch-API, kostenlos) | *Entscheidung von Claude*: TVDB kennt keine Spiele; IGDB liefert Franchises als Kollektionsvorschlag. Fallback: Spiel manuell anlegen bzw. direkt auf Spielestimmen suchen. |
+| Suche & Metadaten Spiele | Spielestimmen (WordPress-Suche) | Entscheidung des Nutzers (Paket B1): kein IGDB; Spiele werden direkt auf Spielestimmen gesucht, Jahr/Datum von der Spielseite. Spiele kommen manuell in Kollektionen. |
 | Besetzung Filme/Serien | Synchronkartei | keine Hauptrollen-Kennzeichnung, nur Reihenfolge |
-| Besetzung Anime (Serie/Film) | aniSearch | Haupt-/Nebenrolle vorhanden, Rollenbilder |
+| Besetzung Anime (Serie/Film) | aniSearch | Haupt-/Nebenrolle vorhanden, Rollenbilder. Die aniSearch-Suche ist bot-geschützt und wird nicht genutzt; der Eintrag wird über Wikidata (TVDB-ID → aniSearch-ID) gefunden oder als URL eingefügt (siehe `2026-12-11-synchroninfo-paket-b1-design.md`). |
 | Besetzung Spiele | Spielestimmen | Hauptrollen vorhanden |
 
 ### Werk einer Quelle zuordnen
