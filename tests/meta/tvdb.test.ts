@@ -167,6 +167,34 @@ describe('tvdb client', () => {
     ]);
   });
 
+  it('listMembers caches results per list for the session', async () => {
+    const { fetcher, calls } = fakeFetcher({
+      '/login': fx('login'),
+      '/lists/111/extended': fx('list-extended'),
+      '/movies/5678/extended': fx('member-movie-5678'),
+      '/series/4321/extended': fx('member-series-4321')
+    });
+    const client = createTvdbClient(fetcher, key);
+    const first = await client.listMembers('111');
+    const before = calls.length;
+    expect(await client.listMembers('111')).toEqual(first);
+    expect(calls.length).toBe(before);
+  });
+
+  it('listMembers does not cache failures', async () => {
+    let fail = true;
+    const { fetcher } = fakeFetcher({
+      '/login': fx('login'),
+      '/lists/111/extended': () => (fail ? new HttpError(500, 'x') : fx('list-extended')),
+      '/movies/5678/extended': fx('member-movie-5678'),
+      '/series/4321/extended': fx('member-series-4321')
+    });
+    const client = createTvdbClient(fetcher, key);
+    await expect(client.listMembers('111')).rejects.toMatchObject({ status: 500 });
+    fail = false;
+    expect(await client.listMembers('111')).toHaveLength(2);
+  });
+
   it('listMembers requests short records', async () => {
     const { fetcher, calls } = fakeFetcher({
       '/login': fx('login'),

@@ -86,6 +86,8 @@ export function createTvdbClient(
   getApiKey: () => Promise<string | null>
 ): TvdbClient {
   let token: string | null = null;
+  // Pro Sitzung: Listenmitglieder kosten eine Anfrage je Mitglied (1 Anfrage/s), daher nur einmal laden.
+  const memberCache = new Map<string, MetaHit[]>();
 
   async function login(): Promise<string> {
     const apikey = (await getApiKey())?.trim();
@@ -147,6 +149,8 @@ export function createTvdbClient(
     },
 
     async listMembers(listId) {
+      const cached = memberCache.get(listId);
+      if (cached) return cached;
       const res = await get<{ data: ListExtended }>(`/lists/${encodeURIComponent(listId)}/extended`);
       const hits: MetaHit[] = [];
       for (const e of res.data.entities ?? []) {
@@ -169,6 +173,7 @@ export function createTvdbClient(
         const german = rec.translations?.nameTranslations?.find((t) => t.language === GERMAN)?.name;
         hits.push(makeHit(kind, id, rec.name, german, rec.year, rec.image));
       }
+      memberCache.set(listId, hits);
       return hits;
     }
   };

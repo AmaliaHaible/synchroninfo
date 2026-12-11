@@ -55,6 +55,7 @@
 
   // Noch nicht importiert (TVDB)
   let missingLoading = $state(false);
+  let missingChecked = $state(false);
   let missingItems = $state<MetaHit[]>([]);
   let missingError = $state<string | null>(null);
   let missingApiKey = $state(false);
@@ -109,6 +110,7 @@
     missingLoading = true;
     missingError = null;
     missingApiKey = false;
+    missingChecked = true;
     try {
       const { db, tvdb } = await getServices();
       const items = await missingFromCollection(db, tvdb, id);
@@ -141,6 +143,7 @@
     missingItems = [];
     missingError = null;
     missingApiKey = false;
+    missingChecked = false;
     renamingCharId = null;
     renameCharValue = '';
     renameCharPendingMerge = false;
@@ -172,8 +175,6 @@
       }
     })();
 
-    void loadMissing(id);
-
     return () => {
       viewSeq++;
       missingSeq++;
@@ -199,7 +200,7 @@
     const timer = setTimeout(async () => {
       try {
         const { db } = await getServices();
-        const found = await searchAll(db, trimmed);
+        const found = await searchAll(db, trimmed, 50, ['work']);
         if (seq !== addSearchSeq) return;
         addWorkRawHits = found.filter((h) => h.kind === 'work');
       } catch (e) {
@@ -599,7 +600,7 @@
     <div class="section-heading">
       <span>
         Noch nicht importiert
-        {#if !missingLoading && !missingError && !missingApiKey}
+        {#if missingChecked && !missingLoading && !missingError && !missingApiKey}
           <span class="badge num">{missingItems.length}</span>
         {/if}
       </span>
@@ -612,12 +613,20 @@
           }}
           disabled={missingLoading}
         >
-          {missingLoading ? 'Lade …' : 'Neu laden'}
+          {missingLoading ? 'Lade …' : missingChecked ? 'Neu laden' : 'Prüfen'}
         </button>
       {/if}
     </div>
 
-    {#if missingLoading}
+    {#if !missingChecked && !missingLoading}
+      <p class="muted">
+        {#if hasTvdbRefs}
+          Mit „Prüfen“ wird die verknüpfte TVDB-Liste abgefragt (das kann bei langen Listen etwas dauern).
+        {:else}
+          Keine TVDB-Liste mit dieser Kollektion verknüpft.
+        {/if}
+      </p>
+    {:else if missingLoading}
       <p class="muted">Lade noch nicht importierte Einträge von TVDB …</p>
     {:else if missingApiKey}
       <div class="notice-box" role="alert">
