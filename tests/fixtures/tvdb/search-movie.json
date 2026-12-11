@@ -1,0 +1,36 @@
+{
+  "status": "success",
+  "data": [
+    {
+      "objectID": "movie-1234",
+      "id": "movie-1234",
+      "tvdb_id": "1234",
+      "type": "movie",
+      "primary_type": "movie",
+      "name": "The Incredible Hulk",
+      "translations": { "deu": "Der unglaubliche Hulk", "fra": "L'Incroyable Hulk" },
+      "year": "2008",
+      "image_url": "https://artworks.thetvdb.com/banners/movies/1234/posters/hulk.jpg"
+    },
+    {
+      "objectID": "movie-5678",
+      "id": "movie-5678",
+      "tvdb_id": "5678",
+      "type": "movie",
+      "primary_type": "movie",
+      "name": "Iron Man",
+      "translations": { "fra": "Iron Man" },
+      "year": "2008",
+      "image_url": "https://artworks.thetvdb.com/banners/movies/5678/posters/ironman.jpg"
+    },
+    {
+      "objectID": "movie-9999",
+      "id": "movie-9999",
+      "tvdb_id": "9999",
+      "type": "movie",
+      "primary_type": "movie",
+      "name": "Unknown Short"
+    }
+  ],
+  "links": { "prev": null, "self": "x", "next": null, "total_items": 3, "page_size": 20 }
+}

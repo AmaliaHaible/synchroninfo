@@ -1,0 +1,16 @@
+{
+  "status": "success",
+  "data": {
+    "id": 4321,
+    "name": "Agents of S.H.I.E.L.D.",
+    "year": "2013",
+    "image": "https://artworks.thetvdb.com/banners/posters/4321-1.jpg",
+    "translations": {
+      "nameTranslations": [
+        { "name": "Marvel's Agents of S.H.I.E.L.D.", "language": "deu", "isPrimary": false }
+      ],
+      "overviewTranslations": [],
+      "aliases": []
+    }
+  }
+}
