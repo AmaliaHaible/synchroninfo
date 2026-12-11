@@ -108,12 +108,14 @@ function afterPrefix(text: string, prefix: string, norm: (s: string) => string):
  * einer Serie → „Staffel 1“; nach Zuordnung sortiert), Synchronkartei-Fassungen (nur bei ≥ 2 Fassungen),
  * Zusätze der Synchronkartei-/Spielestimmen-Rohrolle („2. Stimme“, sonst „als <Rohrolle>“; nur wenn die Rolle
  * im Werk `roleSpeakers` ≥ 2 sichtbare Sprecher hat, also wirklich umbesetzt/geteilt ist). Ohne Dubletten.
+ * `seasonsOnlyIfRecast` beschränkt auch die Staffeln darauf (Werk- und Kollektionsseite; die Sprecher-Seite nennt sie immer).
  */
 export function creditDetails(
   work: DetailWork,
   characterName: string,
   credits: DetailCredit[],
-  roleSpeakers: number
+  roleSpeakers: number,
+  seasonsOnlyIfRecast = false
 ): string[] {
   const seasons: string[] = [];
   const versions: string[] = [];
@@ -126,8 +128,9 @@ export function creditDetails(
   // Spricht der Sprecher die Rolle in allen aniSearch-Staffeln des Werks, sagen die Staffeln nichts aus.
   const aniMappings = new Set(credits.filter((c) => c.source === 'anisearch').map((c) => c.mappingId));
   const allSeasons = aniMappings.size >= work.anisearchMappings;
+  const showSeasons = work.anisearchMappings >= 2 && !allSeasons && (roleSpeakers >= 2 || !seasonsOnlyIfRecast);
   const ani = credits
-    .filter((c) => work.anisearchMappings >= 2 && !allSeasons && c.source === 'anisearch' && c.mappingTitle != null)
+    .filter((c) => showSeasons && c.source === 'anisearch' && c.mappingTitle != null)
     .sort((a, b) => (a.mappingId ?? 0) - (b.mappingId ?? 0));
   for (const c of ani) {
     const title = c.mappingTitle!.trim();
@@ -601,7 +604,8 @@ function castRows(
       work,
       row.characterName,
       rowCredits.get(row.key)!,
-      roleSpeakers.get(row.characterId)?.size ?? 0
+      roleSpeakers.get(row.characterId)?.size ?? 0,
+      true
     );
     const pair = `${row.characterId}:${row.speakerId}`;
     if (!row.hidden || !rows.has(`${pair}:0`)) row.note = noteOf(pair);
@@ -707,7 +711,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
           year: w.year,
           releaseDate: w.release_date,
           type: w.type,
-          details: creditDetails(detailWork(w), characterName, list.map(detailCredit), Number(w.role_speakers)),
+          details: creditDetails(detailWork(w), characterName, list.map(detailCredit), Number(w.role_speakers), true),
           note: notes.get(`${w.work_id}:${characterId}:${speakerId}`) ?? null
         };
       })

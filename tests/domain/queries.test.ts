@@ -818,6 +818,20 @@ describe('role details and notes in views (Attack on Titan recast)', () => {
     ]);
   });
 
+  it('seasons of a role with one speaker show only on the speaker page', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Attack on Titan');
+    const aot = await attackOnTitan(db, col);
+    await importAnisearchTitled(db, aot.work, 5, 'Attack on Titan: Final Season', [aniCredit('Hannes', 'Solo', 9)]);
+
+    const row = (await getWorkView(db, aot.work))!.rows.find((r) => r.characterName === 'Hannes')!;
+    expect(row.details).toEqual([]);
+    const hannes = (await getCollectionView(db, col))!.characters.find((c) => c.name === 'Hannes')!;
+    expect(hannes.speakers[0].works[0].details).toEqual([]);
+    const solo = (await getSpeakerView(db, await speakerId(db, 'Solo')))!;
+    expect(solo.other.serie[0].works[0].details).toEqual(['Final Season']);
+  });
+
   it('speaker view works carry details and the note', async () => {
     const db = await createTestDb();
     const aot = await attackOnTitan(db);
