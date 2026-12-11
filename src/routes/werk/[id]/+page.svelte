@@ -1,29 +1,33 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
+  import { openUrl } from '@tauri-apps/plugin-opener';
   import Icon from '$lib/components/Icon.svelte';
+  import { findAnisearchCandidates } from '$lib/domain/anisearch-match';
   import { importMapping, refreshWork, type ImportResult } from '$lib/domain/importer';
-  import { getWorkView, listCollections, type WorkView } from '$lib/domain/queries';
+  import type { MatchResult } from '$lib/domain/matching';
+  import { getWorkView, listCollections, type CastRow, type WorkView } from '$lib/domain/queries';
   import {
     addManualCredit,
     addMapping,
+    addMappingChecked,
     createCollection,
     deleteManualCredit,
     deleteWork,
     removeMapping,
     renameCharacter,
-    setCreditOverride,
     setKnown,
     setMyVersion,
     setReleaseDate,
+    setRowHidden,
+    setRowMain,
     setSeen,
     setWorkCollection
   } from '$lib/domain/works';
   import { errorMessage } from '$lib/errors';
   import { getServices, serialize } from '$lib/services';
-  import { parseSynchronkarteiUrl, sourceLabel, workKindLabel } from '$lib/sources/urls';
-
-  type WorkCredit = WorkView['credits'][number];
+  import type { SourceId } from '$lib/sources/types';
+  import { sourceLabel, workKindLabel } from '$lib/sources/urls';
 
   const dateFormatter = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium',
@@ -45,6 +49,12 @@
   let statusMessage = $state<string | null>(null);
   let statusKind = $state<'success' | 'notice' | 'error'>('success');
 
+  // Hinweis bei Weiterleitung von „Hinzufügen“ (?vorhanden=1)
+  let dismissedExistingNotice = $state(false);
+  const showExistingNotice = $derived(
+    page.url.searchParams.get('vorhanden') === '1' && !dismissedExistingNotice
+  );
+
   // Einzelne Ladezustände
   let busySeen = $state(false);
   let refreshing = $state(false);
@@ -52,7 +62,7 @@
   let busyMappingId = $state<number | null>(null);
   let busyMyVersion = $state(false);
   let myVersionRev = $state(0);
-  let busyCreditId = $state<number | null>(null);
+  let busyRowKey = $state<string | null>(null);
   let deletingWork = $state(false);
 
   // Erscheinungsdatum bearbeiten (nur manuelle Werke)
@@ -75,8 +85,21 @@
   let newUrlError = $state<string | null>(null);
   let confirmRemoveMappingId = $state<number | null>(null);
 
+  // aniSearch nachrüsten
+  let anisearchFinderOpen = $state(false);
+  let anisearchSearching = $state(false);
+  let anisearchResult = $state<MatchResult | null>(null);
+  let anisearchSelectedUrls = $state<string[]>([]);
+  let anisearchImporting = $state(false);
+  let anisearchImportError = $state<string | null>(null);
+  let anisearchOpenError = $state<string | null>(null);
+  let anisearchUrlInput = $state('');
+  let anisearchUrlError = $state<string | null>(null);
+  let anisearchUrlAdding = $state(false);
+  let anisearchSeq = 0;
+
   // Rolle umbenennen (Inline)
-  let renamingCreditId = $state<number | null>(null);
+  let renamingRowKey = $state<string | null>(null);
   let renameValue = $state('');
   let renameSaving = $state(false);
   let renameError = $state<string | null>(null);
@@ -91,16 +114,35 @@
   // Werk löschen
   let confirmDeleteWork = $state(false);
 
-  const visibleCredits = $derived(view ? view.credits.filter((c) => !c.hidden) : []);
-  const hiddenCredits = $derived(view ? view.credits.filter((c) => c.hidden) : []);
+  const visibleRows = $derived(view ? view.rows.filter((r) => !r.hidden) : []);
+  const hiddenRows = $derived(view ? view.rows.filter((r) => r.hidden) : []);
   const isSeen = $derived(view ? view.work.seen === 1 : false);
-  const hasMultipleVersions = $derived(view != null && view.mappings.length >= 2);
+  const hasMultipleVersions = $derived(view != null && view.versionCount >= 2);
   const canBackfillReleaseDate = $derived(
     view != null &&
       view.work.tvdb_id != null &&
       view.work.tvdb_kind != null &&
       view.work.release_date == null
   );
+  const canFindAnisearch = $derived(
+    view != null &&
+      (view.work.type === 'film' || view.work.type === 'serie') &&
+      view.work.tvdb_id != null &&
+      !view.mappings.some((m) => m.source === 'anisearch')
+  );
+
+  function rowSourceBadge(source: 'manual' | SourceId): { short: string; full: string } {
+    switch (source) {
+      case 'synchronkartei':
+        return { short: 'SK', full: 'Synchronkartei' };
+      case 'anisearch':
+        return { short: 'aniSearch', full: 'aniSearch' };
+      case 'spielestimmen':
+        return { short: 'Spielestimmen', full: 'Spielestimmen' };
+      case 'manual':
+        return { short: 'manuell', full: 'Manuell hinzugefügt' };
+    }
+  }
 
   function formatDateTime(iso: string | null): string {
     if (!iso) return 'Noch nicht abgerufen';
@@ -125,7 +167,14 @@
   }
 
   $effect(() => {
+    void workId;
+    void page.url.search;
+    dismissedExistingNotice = false;
+  });
+
+  $effect(() => {
     const id = workId;
+    anisearchSeq += 1;
     loadError = null;
     actionError = null;
     statusMessage = null;
@@ -136,13 +185,21 @@
     editingCollection = false;
     collectionError = null;
     newCollectionName = '';
-    renamingCreditId = null;
+    renamingRowKey = null;
     renameValue = '';
     renameError = null;
     confirmDeleteWork = false;
     confirmRemoveMappingId = null;
     newUrl = '';
     newUrlError = null;
+    anisearchFinderOpen = false;
+    anisearchSearching = false;
+    anisearchResult = null;
+    anisearchSelectedUrls = [];
+    anisearchImportError = null;
+    anisearchOpenError = null;
+    anisearchUrlInput = '';
+    anisearchUrlError = null;
     manualRole = '';
     manualSpeaker = '';
     manualIsMain = false;
@@ -374,50 +431,246 @@
     }
   }
 
+  function reportSingleUrlImport(result: ImportResult) {
+    const addedMapping = view?.mappings.find((m) => m.id === result.mappingId);
+    if (result.error) {
+      statusKind = 'error';
+      statusMessage = `Quelle hinzugefügt, Abruf fehlgeschlagen: ${result.error}`;
+    } else if (result.credits === 0) {
+      statusKind = 'notice';
+      statusMessage =
+        addedMapping?.source === 'anisearch'
+          ? 'Quelle hinzugefügt: keine deutsche Synchro auf aniSearch.'
+          : 'Quelle hinzugefügt: 0 Einträge importiert.';
+    } else {
+      statusKind = 'success';
+      statusMessage = `Quelle hinzugefügt: ${result.credits} ${result.credits === 1 ? 'Eintrag' : 'Einträge'} importiert.`;
+    }
+  }
+
   async function onAddUrl(event: SubmitEvent) {
     event.preventDefault();
-    if (workId == null || !view || addingUrl) return;
+    if (workId == null || !view || addingUrl || anisearchUrlAdding || anisearchImporting) return;
     const id = workId;
     newUrlError = null;
     actionError = null;
     statusMessage = null;
 
-    const parsed = parseSynchronkarteiUrl(newUrl);
-    if (!parsed.ok) {
-      newUrlError = parsed.error;
-      return;
-    }
-
-    if (parsed.kind !== view.work.type) {
-      newUrlError = `Diese Synchronkartei-URL ist für ${parsed.kind === 'film' ? 'einen Film' : 'eine Serie'}, das Werk hat aber den Typ „${workKindLabel(view.work.type)}“.`;
-      return;
-    }
-
-    if (view.mappings.some((m) => m.url === parsed.url)) {
-      newUrlError = 'Diese URL ist bereits zugeordnet.';
+    const rawInput = newUrl.trim();
+    if (!rawInput) {
+      newUrlError = 'Bitte eine URL eingeben.';
       return;
     }
 
     addingUrl = true;
     try {
-      const result = await serialize(async () => {
+      const outcome = await serialize(async () => {
         const { db, adapters } = await getServices();
-        const mappingId = await addMapping(db, id, parsed.source, parsed.url);
-        return importMapping(db, adapters, mappingId);
+        const added = await addMappingChecked(db, adapters, id, rawInput);
+        if ('error' in added) return { ok: false as const, error: added.error };
+        const result = await importMapping(db, adapters, added.mappingId);
+        return { ok: true as const, result };
       });
+
+      if (!outcome.ok) {
+        newUrlError = outcome.error;
+        return;
+      }
+
       await reloadWork(id);
       newUrl = '';
-      if (result.error) {
-        statusKind = 'error';
-        statusMessage = `Quelle hinzugefügt, Abruf fehlgeschlagen: ${result.error}`;
-      } else {
-        statusKind = 'success';
-        statusMessage = `Quelle hinzugefügt: ${result.credits} ${result.credits === 1 ? 'Eintrag' : 'Einträge'} importiert.`;
-      }
+      if (!canFindAnisearch) closeAnisearchFinder();
+      reportSingleUrlImport(outcome.result);
     } catch (e) {
       newUrlError = errorMessage(e);
     } finally {
       addingUrl = false;
+    }
+  }
+
+  // ---------- aniSearch nachrüsten ----------
+
+  function closeAnisearchFinder() {
+    if (anisearchImporting || anisearchUrlAdding) return;
+    anisearchSeq += 1;
+    anisearchFinderOpen = false;
+    anisearchSearching = false;
+    anisearchResult = null;
+    anisearchSelectedUrls = [];
+    anisearchImportError = null;
+    anisearchOpenError = null;
+    anisearchUrlInput = '';
+    anisearchUrlError = null;
+  }
+
+  function toggleAnisearchCandidate(url: string) {
+    if (anisearchSelectedUrls.includes(url)) {
+      anisearchSelectedUrls = anisearchSelectedUrls.filter((u) => u !== url);
+    } else {
+      anisearchSelectedUrls = [...anisearchSelectedUrls, url];
+    }
+  }
+
+  async function openAnisearchSearch(title: string) {
+    anisearchOpenError = null;
+    const url = `https://www.anisearch.de/anime/index?text=${encodeURIComponent(title)}`;
+    try {
+      await openUrl(url);
+    } catch (e) {
+      anisearchOpenError = errorMessage(e);
+    }
+  }
+
+  async function onFindAnisearch() {
+    if (workId == null || !view || anisearchSearching || anisearchImporting || anisearchUrlAdding) return;
+    if (view.work.type !== 'film' && view.work.type !== 'serie') return;
+    if (view.work.tvdb_id == null) return;
+
+    const workKind: 'film' | 'serie' = view.work.type;
+    const tvdbKind: 'movie' | 'series' =
+      view.work.tvdb_kind ?? (workKind === 'film' ? 'movie' : 'series');
+    const tvdbId = view.work.tvdb_id;
+    const seq = ++anisearchSeq;
+
+    anisearchFinderOpen = true;
+    anisearchSearching = true;
+    anisearchResult = null;
+    anisearchSelectedUrls = [];
+    anisearchImportError = null;
+    anisearchOpenError = null;
+    anisearchUrlInput = '';
+    anisearchUrlError = null;
+
+    try {
+      // Netzwerkabfrage bewusst außerhalb von serialize().
+      const { wikidata, adapters } = await getServices();
+      const res = await findAnisearchCandidates(wikidata, adapters.anisearch, {
+        kind: workKind,
+        tvdbKind,
+        tvdbId
+      });
+      if (seq !== anisearchSeq) return;
+      anisearchResult = res;
+      const picked: string[] = [];
+      for (const c of res.autoPicked) {
+        if (c.kind === workKind && !picked.includes(c.url)) {
+          picked.push(c.url);
+        }
+      }
+      anisearchSelectedUrls = picked;
+    } catch (e) {
+      if (seq !== anisearchSeq) return;
+      anisearchResult = {
+        source: 'anisearch',
+        candidates: [],
+        autoPicked: [],
+        error: errorMessage(e)
+      };
+    } finally {
+      if (seq === anisearchSeq) anisearchSearching = false;
+    }
+  }
+
+  async function onImportAnisearchCandidates(event: SubmitEvent) {
+    event.preventDefault();
+    if (workId == null || !view || !anisearchResult || anisearchImporting || anisearchUrlAdding) return;
+    const id = workId;
+    const workType = view.work.type;
+    const existingUrls = new Set(view.mappings.map((m) => m.url));
+
+    const chosen = anisearchResult.candidates.filter(
+      (c) =>
+        anisearchSelectedUrls.includes(c.url) &&
+        c.kind === workType &&
+        !existingUrls.has(c.url)
+    );
+    if (chosen.length === 0) {
+      anisearchImportError = 'Bitte mindestens einen passenden aniSearch-Eintrag auswählen.';
+      return;
+    }
+
+    anisearchImportError = null;
+    actionError = null;
+    statusMessage = null;
+    anisearchImporting = true;
+    try {
+      const results = await serialize(async () => {
+        const { db, adapters } = await getServices();
+        const imported: ImportResult[] = [];
+        for (const cand of chosen) {
+          const mappingId = await addMapping(db, id, cand.source, cand.url, cand.versionLabel);
+          imported.push(await importMapping(db, adapters, mappingId));
+        }
+        return imported;
+      });
+      await reloadWork(id);
+      anisearchImporting = false;
+      closeAnisearchFinder();
+
+      const failed = results.filter((r) => r.error != null);
+      const totalCredits = results.reduce((sum, r) => sum + r.credits, 0);
+      const entryWord = totalCredits === 1 ? 'Eintrag' : 'Einträge';
+      const srcWord = results.length === 1 ? 'aniSearch-Eintrag' : 'aniSearch-Einträgen';
+      if (failed.length === 0) {
+        if (totalCredits === 0) {
+          statusKind = 'notice';
+          statusMessage = 'aniSearch hinzugefügt: keine deutsche Synchro auf aniSearch.';
+        } else {
+          statusKind = 'success';
+          statusMessage = `aniSearch hinzugefügt: ${totalCredits} ${entryWord} aus ${results.length} ${srcWord} importiert.`;
+        }
+      } else if (failed.length === results.length) {
+        statusKind = 'error';
+        statusMessage = `aniSearch hinzugefügt, Abruf fehlgeschlagen (${failed.length} mit Fehler). Details siehe Quellen-Liste.`;
+      } else {
+        statusKind = 'notice';
+        statusMessage = `aniSearch teilweise importiert: ${totalCredits} ${entryWord} geladen, ${failed.length} mit Fehler.`;
+      }
+    } catch (e) {
+      anisearchImportError = errorMessage(e);
+    } finally {
+      anisearchImporting = false;
+    }
+  }
+
+  async function onAddAnisearchUrl(event: SubmitEvent) {
+    event.preventDefault();
+    if (workId == null || !view || anisearchUrlAdding || addingUrl || anisearchImporting) return;
+    const id = workId;
+    anisearchUrlError = null;
+    actionError = null;
+    statusMessage = null;
+
+    const rawInput = anisearchUrlInput.trim();
+    if (!rawInput) {
+      anisearchUrlError = 'Bitte eine aniSearch-URL eingeben.';
+      return;
+    }
+
+    anisearchUrlAdding = true;
+    try {
+      const outcome = await serialize(async () => {
+        const { db, adapters } = await getServices();
+        const added = await addMappingChecked(db, adapters, id, rawInput);
+        if ('error' in added) return { ok: false as const, error: added.error };
+        const result = await importMapping(db, adapters, added.mappingId);
+        return { ok: true as const, result };
+      });
+
+      if (!outcome.ok) {
+        anisearchUrlError = outcome.error;
+        return;
+      }
+
+      await reloadWork(id);
+      anisearchUrlInput = '';
+      anisearchUrlAdding = false;
+      closeAnisearchFinder();
+      reportSingleUrlImport(outcome.result);
+    } catch (e) {
+      anisearchUrlError = errorMessage(e);
+    } finally {
+      anisearchUrlAdding = false;
     }
   }
 
@@ -465,120 +718,121 @@
 
   // ---------- Besetzung: Aktionen ----------
 
-  async function onToggleKnown(credit: WorkCredit) {
-    if (workId == null || busyCreditId != null) return;
+  async function onToggleKnown(row: CastRow) {
+    if (workId == null || busyRowKey != null) return;
     const id = workId;
     actionError = null;
-    busyCreditId = credit.id;
+    busyRowKey = row.key;
     try {
       await serialize(async () => {
         const { db } = await getServices();
-        await setKnown(db, credit.characterId, credit.speakerId, !credit.known);
+        await setKnown(db, row.characterId, row.speakerId, !row.known);
       });
       await reloadWork(id);
     } catch (e) {
       actionError = errorMessage(e);
     } finally {
-      busyCreditId = null;
+      busyRowKey = null;
     }
   }
 
-  async function onToggleMain(credit: WorkCredit) {
-    if (workId == null || busyCreditId != null) return;
+  async function onToggleMain(row: CastRow) {
+    if (workId == null || busyRowKey != null) return;
     const id = workId;
     actionError = null;
-    busyCreditId = credit.id;
+    busyRowKey = row.key;
     try {
       await serialize(async () => {
         const { db } = await getServices();
-        await setCreditOverride(db, credit.id, { isMain: !credit.isMain });
+        await setRowMain(db, row.creditIds, !row.isMain);
       });
       await reloadWork(id);
     } catch (e) {
       actionError = errorMessage(e);
     } finally {
-      busyCreditId = null;
+      busyRowKey = null;
     }
   }
 
-  async function onHideCredit(credit: WorkCredit) {
-    if (workId == null || busyCreditId != null) return;
+  async function onHideRow(row: CastRow) {
+    if (workId == null || busyRowKey != null) return;
     const id = workId;
     actionError = null;
-    busyCreditId = credit.id;
+    busyRowKey = row.key;
     try {
       await serialize(async () => {
         const { db } = await getServices();
-        await setCreditOverride(db, credit.id, { hidden: true });
+        await setRowHidden(db, row.creditIds, true);
       });
-      if (renamingCreditId === credit.id) {
-        renamingCreditId = null;
+      if (renamingRowKey === row.key) {
+        renamingRowKey = null;
         renameError = null;
       }
       await reloadWork(id);
     } catch (e) {
       actionError = errorMessage(e);
     } finally {
-      busyCreditId = null;
+      busyRowKey = null;
     }
   }
 
-  async function onRestoreCredit(credit: WorkCredit) {
-    if (workId == null || busyCreditId != null) return;
+  async function onRestoreRow(row: CastRow) {
+    if (workId == null || busyRowKey != null) return;
     const id = workId;
     actionError = null;
-    busyCreditId = credit.id;
+    busyRowKey = row.key;
     try {
       await serialize(async () => {
         const { db } = await getServices();
-        await setCreditOverride(db, credit.id, { hidden: null });
+        await setRowHidden(db, row.creditIds, null);
       });
       await reloadWork(id);
     } catch (e) {
       actionError = errorMessage(e);
     } finally {
-      busyCreditId = null;
+      busyRowKey = null;
     }
   }
 
-  async function onDeleteManualCredit(credit: WorkCredit) {
-    if (workId == null || busyCreditId != null) return;
+  async function onDeleteManualCredit(row: CastRow) {
+    if (workId == null || busyRowKey != null || row.manualCreditId == null) return;
     const id = workId;
+    const manualId = row.manualCreditId;
     actionError = null;
-    busyCreditId = credit.id;
+    busyRowKey = row.key;
     try {
       await serialize(async () => {
         const { db } = await getServices();
-        await deleteManualCredit(db, credit.id);
+        await deleteManualCredit(db, manualId);
       });
-      if (renamingCreditId === credit.id) {
-        renamingCreditId = null;
+      if (renamingRowKey === row.key) {
+        renamingRowKey = null;
         renameError = null;
       }
       await reloadWork(id);
     } catch (e) {
       actionError = errorMessage(e);
     } finally {
-      busyCreditId = null;
+      busyRowKey = null;
     }
   }
 
   // ---------- Rolle umbenennen (Inline) ----------
 
-  function startRename(credit: WorkCredit) {
-    renamingCreditId = credit.id;
-    renameValue = credit.characterName;
+  function startRename(row: CastRow) {
+    renamingRowKey = row.key;
+    renameValue = row.characterName;
     renameError = null;
   }
 
   function cancelRename() {
     if (renameSaving) return;
-    renamingCreditId = null;
+    renamingRowKey = null;
     renameValue = '';
     renameError = null;
   }
 
-  async function onSaveRename(event: SubmitEvent, credit: WorkCredit) {
+  async function onSaveRename(event: SubmitEvent, row: CastRow) {
     event.preventDefault();
     if (workId == null || renameSaving) return;
     const id = workId;
@@ -587,7 +841,7 @@
       renameError = 'Bitte einen Rollennamen eingeben.';
       return;
     }
-    if (trimmed === credit.characterName) {
+    if (trimmed === row.characterName) {
       cancelRename();
       return;
     }
@@ -598,9 +852,9 @@
     try {
       await serialize(async () => {
         const { db } = await getServices();
-        await renameCharacter(db, credit.characterId, trimmed);
+        await renameCharacter(db, row.characterId, trimmed);
       });
-      renamingCreditId = null;
+      renamingRowKey = null;
       renameValue = '';
       await reloadWork(id);
     } catch (e) {
@@ -677,6 +931,20 @@
     <p><a href="/">Zurück zur Suche</a></p>
   </div>
 {:else}
+  {#if showExistingNotice}
+    <div class="notice-box dismissible-notice" role="status">
+      <span>Dieses Spiel war bereits angelegt.</span>
+      <button
+        type="button"
+        class="sm"
+        onclick={() => (dismissedExistingNotice = true)}
+        aria-label="Hinweis schließen"
+      >
+        Schließen
+      </button>
+    </div>
+  {/if}
+
   <!-- Kopf -->
   <section class="work-header panel">
     {#if view.work.image_url}
@@ -834,7 +1102,7 @@
             onchange={onToggleSeen}
             disabled={busySeen}
           />
-          <span>Gesehen</span>
+          <span>{view.work.type === 'spiel' ? 'Gespielt' : 'Gesehen'}</span>
         </label>
 
         <button
@@ -877,29 +1145,52 @@
           <span class="badge num">{view.mappings.length}</span>
         {/if}
       </span>
-      {#if hasMultipleVersions && view.work.my_version_mapping_id != null}
-        <button
-          type="button"
-          class="sm"
-          onclick={() => onSetMyVersion(null)}
-          disabled={busyMyVersion}
-        >
-          „Meine Fassung“ zurücksetzen
-        </button>
-      {/if}
+      <div class="row section-heading-actions">
+        {#if canFindAnisearch}
+          <button
+            type="button"
+            class="sm"
+            onclick={onFindAnisearch}
+            disabled={anisearchSearching || anisearchImporting || anisearchUrlAdding}
+          >
+            {anisearchSearching ? 'Suche auf aniSearch …' : 'Auf aniSearch finden'}
+          </button>
+        {/if}
+        {#if hasMultipleVersions && view.work.my_version_mapping_id != null}
+          <button
+            type="button"
+            class="sm"
+            onclick={() => onSetMyVersion(null)}
+            disabled={busyMyVersion}
+          >
+            „Meine Fassung“ zurücksetzen
+          </button>
+        {/if}
+      </div>
     </div>
 
     {#if view.mappings.length === 0}
       <p class="muted">
-        Noch keine Quellen verknüpft. Unten kannst du eine Synchronkartei-URL hinzufügen.
+        {#if view.work.type === 'spiel'}
+          Noch keine Quellen verknüpft. Unten kannst du eine Spielestimmen-URL hinzufügen.
+        {:else}
+          Noch keine Quellen verknüpft. Unten kannst du eine Synchronkartei- oder aniSearch-URL hinzufügen.
+        {/if}
       </p>
-    {:else if !hasMultipleVersions}
+    {:else if view.mappings.length === 1}
       {@const m = view.mappings[0]}
+      {@const displayTitle = m.title?.trim() || null}
       <div class="compact-source panel">
         <div class="compact-source-main">
           <strong>{sourceLabel(m.source)}</strong>
-          <a href={m.url} target="_blank" rel="noopener noreferrer" class="mono small url-cell">
-            {m.url}
+          <a
+            href={m.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            class={displayTitle ? 'source-title-link' : 'mono small url-cell'}
+            title={m.url}
+          >
+            {displayTitle ?? m.url}
           </a>
           <span class="muted small num">· {formatDateTime(m.lastFetchedAt)}</span>
         </div>
@@ -942,16 +1233,21 @@
       <table class="sources-table">
         <thead>
           <tr>
-            <th>Quelle / URL</th>
-            <th>Fassung</th>
+            <th>Quelle</th>
+            {#if hasMultipleVersions}
+              <th>Fassung</th>
+            {/if}
             <th>Letzter Abruf</th>
-            <th class="col-my-version">Meine Fassung</th>
+            {#if hasMultipleVersions}
+              <th class="col-my-version">Meine Fassung</th>
+            {/if}
             <th class="col-actions">Aktionen</th>
           </tr>
         </thead>
         <tbody>
           {#each view.mappings as m (m.id)}
             {@const isMyVersion = view.work.my_version_mapping_id === m.id}
+            {@const displayTitle = m.title?.trim() || null}
             <tr>
               <td>
                 <div><strong>{sourceLabel(m.source)}</strong></div>
@@ -960,31 +1256,43 @@
                     href={m.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="mono small url-cell"
+                    class={displayTitle ? 'source-title-link' : 'mono small url-cell'}
+                    title={m.url}
                   >
-                    {m.url}
+                    {displayTitle ?? m.url}
                   </a>
                 </div>
+                {#if displayTitle}
+                  <div class="muted mono small url-cell">{m.url}</div>
+                {/if}
                 {#if m.lastError}
                   <div class="inline-error small" role="alert">Fehler: {m.lastError}</div>
                 {/if}
               </td>
-              <td>{m.versionLabel ?? '–'}</td>
+              {#if hasMultipleVersions}
+                <td>{m.source === 'synchronkartei' ? (m.versionLabel ?? '–') : '–'}</td>
+              {/if}
               <td class="muted small num">{formatDateTime(m.lastFetchedAt)}</td>
-              <td class="col-my-version">
-                <label class="version-radio">
-                  {#key myVersionRev}
-                    <input
-                      type="radio"
-                      name="my-version"
-                      checked={isMyVersion}
-                      onchange={() => onSetMyVersion(m.id)}
-                      disabled={busyMyVersion}
-                    />
-                  {/key}
-                  <span>{isMyVersion ? 'Gewählt' : 'Wählen'}</span>
-                </label>
-              </td>
+              {#if hasMultipleVersions}
+                <td class="col-my-version">
+                  {#if m.source === 'synchronkartei'}
+                    <label class="version-radio">
+                      {#key myVersionRev}
+                        <input
+                          type="radio"
+                          name="my-version"
+                          checked={isMyVersion}
+                          onchange={() => onSetMyVersion(m.id)}
+                          disabled={busyMyVersion}
+                        />
+                      {/key}
+                      <span>{isMyVersion ? 'Gewählt' : 'Wählen'}</span>
+                    </label>
+                  {:else}
+                    <span class="muted">–</span>
+                  {/if}
+                </td>
+              {/if}
               <td class="col-actions">
                 {#if confirmRemoveMappingId === m.id}
                   <div class="row action-row">
@@ -1022,17 +1330,153 @@
       </table>
     {/if}
 
-    <form class="add-url-form" onsubmit={onAddUrl}>
-      <label class="sr-only" for="add-source-url">Synchronkartei-URL hinzufügen</label>
+    {#if canFindAnisearch && anisearchFinderOpen}
+      {@const workTitle = view.work.title}
+      <div class="panel anisearch-finder stack">
+        <div class="anisearch-finder-header">
+          <strong>Auf aniSearch finden</strong>
+          <button
+            type="button"
+            class="sm"
+            onclick={closeAnisearchFinder}
+            disabled={anisearchImporting || anisearchUrlAdding}
+          >
+            Schließen
+          </button>
+        </div>
+
+        {#if anisearchSearching}
+          <p class="muted small">Suche aniSearch-Einträge über Wikidata …</p>
+        {:else if anisearchResult}
+          {#if anisearchResult.error}
+            <div class="error-box" role="alert">
+              Suche bei aniSearch fehlgeschlagen: {anisearchResult.error}
+            </div>
+          {/if}
+
+          {#if anisearchResult.candidates.length > 0}
+            <form class="stack" onsubmit={onImportAnisearchCandidates}>
+              <ul class="candidate-list">
+                {#each anisearchResult.candidates as cand (cand.url)}
+                  {@const kindMismatch = cand.kind !== view.work.type}
+                  {@const isAutoPicked = anisearchResult.autoPicked.some((a) => a.url === cand.url)}
+                  <li>
+                    <label class="candidate-row" class:candidate-disabled={kindMismatch}>
+                      <input
+                        type="checkbox"
+                        checked={anisearchSelectedUrls.includes(cand.url)}
+                        onchange={() => toggleAnisearchCandidate(cand.url)}
+                        disabled={anisearchImporting || kindMismatch}
+                      />
+                      <div class="candidate-info">
+                        <div class="candidate-title">
+                          <strong>{cand.title}</strong>
+                          {#if cand.year != null}
+                            <span class="muted num">({cand.year})</span>
+                          {/if}
+                          {#if isAutoPicked}
+                            <span class="badge badge-accent">automatisch gewählt</span>
+                          {/if}
+                          {#if kindMismatch}
+                            <span class="badge">{workKindLabel(cand.kind)} – passt nicht</span>
+                          {/if}
+                        </div>
+                        <div class="muted mono small url-cell">{cand.url}</div>
+                      </div>
+                    </label>
+                  </li>
+                {/each}
+              </ul>
+
+              {#if anisearchImportError}
+                <div class="error-box" role="alert">{anisearchImportError}</div>
+              {/if}
+
+              <div class="row">
+                <button
+                  type="submit"
+                  class="sm primary"
+                  disabled={anisearchImporting || anisearchSelectedUrls.length === 0}
+                >
+                  {anisearchImporting ? 'Importiere …' : 'Ausgewählte hinzufügen & laden'}
+                </button>
+                <button
+                  type="button"
+                  class="sm"
+                  onclick={() => openAnisearchSearch(workTitle)}
+                  disabled={anisearchImporting}
+                >
+                  Bei aniSearch suchen
+                </button>
+              </div>
+            </form>
+          {:else}
+            {#if !anisearchResult.error}
+              <p class="muted small">Kein aniSearch-Eintrag über Wikidata gefunden.</p>
+            {/if}
+            <div class="row">
+              <button
+                type="button"
+                class="sm"
+                onclick={() => openAnisearchSearch(workTitle)}
+                disabled={anisearchUrlAdding}
+              >
+                Bei aniSearch suchen
+              </button>
+            </div>
+            <form class="add-url-form anisearch-url-form" novalidate onsubmit={onAddAnisearchUrl}>
+              <label class="sr-only" for="anisearch-fallback-url">aniSearch-URL hinzufügen</label>
+              <input
+                id="anisearch-fallback-url"
+                type="url"
+                bind:value={anisearchUrlInput}
+                oninput={() => (anisearchUrlError = null)}
+                placeholder="https://www.anisearch.de/anime/..."
+                disabled={anisearchUrlAdding || addingUrl}
+              />
+              <button
+                type="submit"
+                class="sm primary"
+                disabled={anisearchUrlAdding || addingUrl || anisearchUrlInput.trim() === ''}
+              >
+                {anisearchUrlAdding ? 'Lade …' : 'URL hinzufügen'}
+              </button>
+            </form>
+            {#if anisearchUrlError}
+              <div class="error-box" role="alert">{anisearchUrlError}</div>
+            {/if}
+          {/if}
+
+          {#if anisearchOpenError}
+            <div class="error-box" role="alert">
+              Browser konnte nicht geöffnet werden: {anisearchOpenError}
+            </div>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+
+    <form class="add-url-form" novalidate onsubmit={onAddUrl}>
+      <label class="sr-only" for="add-source-url">
+        {view.work.type === 'spiel'
+          ? 'Spielestimmen-URL hinzufügen'
+          : 'Quell-URL hinzufügen (Synchronkartei oder aniSearch)'}
+      </label>
       <input
         id="add-source-url"
         type="url"
         bind:value={newUrl}
         oninput={() => (newUrlError = null)}
-        placeholder="https://www.synchronkartei.de/film/... oder /serie/..."
-        disabled={addingUrl}
+        placeholder={view.work.type === 'spiel'
+          ? 'https://spielestimmen.de/spiele/...'
+          : 'https://www.synchronkartei.de/... oder https://www.anisearch.de/anime/...'}
+        disabled={addingUrl || anisearchUrlAdding || anisearchImporting}
       />
-      <button type="submit" class="sm" disabled={addingUrl || newUrl.trim() === ''}>
+      <button
+        type="submit"
+        class="sm"
+        disabled={addingUrl || anisearchUrlAdding || anisearchImporting || newUrl.trim() === ''}
+      >
         {addingUrl ? 'Lade …' : 'URL hinzufügen'}
       </button>
     </form>
@@ -1045,10 +1489,10 @@
   <section class="section">
     <h2 class="section-heading">
       <span>Besetzung</span>
-      <span class="badge num">{visibleCredits.length}</span>
+      <span class="badge num">{visibleRows.length}</span>
     </h2>
 
-    {#if visibleCredits.length === 0}
+    {#if visibleRows.length === 0}
       <p class="muted">Keine sichtbaren Besetzungseinträge vorhanden.</p>
     {:else}
       <table class="cast-table">
@@ -1059,16 +1503,23 @@
             {#if hasMultipleVersions}
               <th>Fassung</th>
             {/if}
+            <th class="col-sources">Quelle</th>
             <th class="col-credit-actions"><span class="sr-only">Aktionen</span></th>
           </tr>
         </thead>
         <tbody>
-          {#each visibleCredits as c (c.id)}
-            {@const rowBusy = busyCreditId === c.id || refreshing || addingUrl || busyMappingId != null}
-            <tr class:main-role={c.isMain}>
+          {#each visibleRows as row (row.key)}
+            {@const rowBusy =
+              busyRowKey === row.key ||
+              refreshing ||
+              addingUrl ||
+              busyMappingId != null ||
+              anisearchImporting ||
+              anisearchUrlAdding}
+            <tr class:main-role={row.isMain}>
               <td class="col-role">
-                {#if renamingCreditId === c.id}
-                  <form class="rename-form" onsubmit={(e) => onSaveRename(e, c)}>
+                {#if renamingRowKey === row.key}
+                  <form class="rename-form" onsubmit={(e) => onSaveRename(e, row)}>
                     <input
                       type="text"
                       bind:value={renameValue}
@@ -1093,24 +1544,24 @@
                     <button
                       type="button"
                       class="icon-btn icon-main"
-                      class:is-active={c.isMain}
-                      aria-pressed={c.isMain}
-                      title={c.isMain ? 'Hauptrolle – als Nebenrolle markieren' : 'Als Hauptrolle markieren'}
-                      aria-label={c.isMain
-                        ? `${c.characterName}: Hauptrolle – als Nebenrolle markieren`
-                        : `${c.characterName}: Als Hauptrolle markieren`}
-                      onclick={() => onToggleMain(c)}
+                      class:is-active={row.isMain}
+                      aria-pressed={row.isMain}
+                      title={row.isMain ? 'Hauptrolle – als Nebenrolle markieren' : 'Als Hauptrolle markieren'}
+                      aria-label={row.isMain
+                        ? `${row.characterName}: Hauptrolle – als Nebenrolle markieren`
+                        : `${row.characterName}: Als Hauptrolle markieren`}
+                      onclick={() => onToggleMain(row)}
                       disabled={rowBusy}
                     >
-                      <Icon name={c.isMain ? 'star-filled' : 'star'} size={14} />
+                      <Icon name={row.isMain ? 'star-filled' : 'star'} size={14} />
                     </button>
-                    <span class="role-name">{c.characterName}</span>
+                    <span class="role-name">{row.characterName}</span>
                     <button
                       type="button"
                       class="icon-btn icon-rename"
                       title="Rolle umbenennen"
-                      aria-label={`Rolle „${c.characterName}“ umbenennen`}
-                      onclick={() => startRename(c)}
+                      aria-label={`Rolle „${row.characterName}“ umbenennen`}
+                      onclick={() => startRename(row)}
                       disabled={rowBusy || renameSaving}
                     >
                       <Icon name="pencil" size={13} />
@@ -1120,51 +1571,58 @@
               </td>
               <td>
                 <div class="speaker-cell">
-                  <a href={`/sprecher/${c.speakerId}`}>{c.speakerName}</a>
+                  <a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a>
                   <button
                     type="button"
                     class="icon-btn icon-known"
-                    class:is-active={c.known}
-                    aria-pressed={c.known}
-                    title={c.known ? 'Kenne ich – Markierung entfernen' : 'Als „Kenne ich“ markieren'}
-                    aria-label={c.known
-                      ? `${c.speakerName} als ${c.characterName}: Kenne ich – Markierung entfernen`
-                      : `${c.speakerName} als ${c.characterName} als „Kenne ich“ markieren`}
-                    onclick={() => onToggleKnown(c)}
+                    class:is-active={row.known}
+                    aria-pressed={row.known}
+                    title={row.known ? 'Kenne ich – Markierung entfernen' : 'Als „Kenne ich“ markieren'}
+                    aria-label={row.known
+                      ? `${row.speakerName} als ${row.characterName}: Kenne ich – Markierung entfernen`
+                      : `${row.speakerName} als ${row.characterName} als „Kenne ich“ markieren`}
+                    onclick={() => onToggleKnown(row)}
                     disabled={rowBusy}
                   >
-                    <Icon name={c.known ? 'star-filled' : 'star'} size={14} />
+                    <Icon name={row.known ? 'star-filled' : 'star'} size={14} />
                   </button>
                 </div>
               </td>
               {#if hasMultipleVersions}
                 <td>
-                  {#if c.manual}
-                    <span class="badge">Manuell</span>
-                  {:else if c.versionLabel}
-                    {c.versionLabel}
+                  {#if row.versionLabels.length > 0}
+                    {row.versionLabels.join(', ')}
                   {:else}
                     <span class="muted">–</span>
                   {/if}
                 </td>
               {/if}
+              <td class="col-sources">
+                <div class="source-badges">
+                  {#each row.sources as src (src)}
+                    {@const badge = rowSourceBadge(src)}
+                    <span class="badge source-badge" title={badge.full}>{badge.short}</span>
+                  {/each}
+                </div>
+              </td>
               <td class="col-credit-actions">
                 <div class="row action-row">
                   <button
                     type="button"
                     class="icon-btn icon-hide"
                     title="Eintrag ausblenden"
-                    aria-label={`${c.characterName} (${c.speakerName}) ausblenden`}
-                    onclick={() => onHideCredit(c)}
+                    aria-label={`${row.characterName} (${row.speakerName}) ausblenden`}
+                    onclick={() => onHideRow(row)}
                     disabled={rowBusy}
                   >
                     <Icon name="eye" size={14} />
                   </button>
-                  {#if c.manual}
+                  {#if row.manualCreditId != null}
                     <button
                       type="button"
                       class="sm danger"
-                      onclick={() => onDeleteManualCredit(c)}
+                      title={row.sources.length > 1 ? 'Manuellen Eintrag entfernen' : 'Manuellen Eintrag löschen'}
+                      onclick={() => onDeleteManualCredit(row)}
                       disabled={rowBusy}
                     >
                       Löschen
@@ -1178,9 +1636,9 @@
       </table>
     {/if}
 
-    {#if hiddenCredits.length > 0}
+    {#if hiddenRows.length > 0}
       <details class="hidden-credits">
-        <summary>Ausgeblendet ({hiddenCredits.length})</summary>
+        <summary>Ausgeblendet ({hiddenRows.length})</summary>
         <table class="cast-table hidden-table">
           <thead>
             <tr>
@@ -1189,43 +1647,57 @@
               {#if hasMultipleVersions}
                 <th>Fassung</th>
               {/if}
+              <th class="col-sources">Quelle</th>
               <th class="col-credit-actions"><span class="sr-only">Aktionen</span></th>
             </tr>
           </thead>
           <tbody>
-            {#each hiddenCredits as c (c.id)}
-              {@const rowBusy = busyCreditId === c.id || refreshing || addingUrl || busyMappingId != null}
+            {#each hiddenRows as row (row.key)}
+              {@const rowBusy =
+                busyRowKey === row.key ||
+                refreshing ||
+                addingUrl ||
+                busyMappingId != null ||
+                anisearchImporting ||
+                anisearchUrlAdding}
               <tr class="hidden-row">
-                <td>{c.characterName}</td>
-                <td><a href={`/sprecher/${c.speakerId}`}>{c.speakerName}</a></td>
+                <td>{row.characterName}</td>
+                <td><a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a></td>
                 {#if hasMultipleVersions}
                   <td>
-                    {#if c.manual}
-                      <span class="badge">Manuell</span>
-                    {:else if c.versionLabel}
-                      {c.versionLabel}
+                    {#if row.versionLabels.length > 0}
+                      {row.versionLabels.join(', ')}
                     {:else}
                       –
                     {/if}
                   </td>
                 {/if}
+                <td class="col-sources">
+                  <div class="source-badges">
+                    {#each row.sources as src (src)}
+                      {@const badge = rowSourceBadge(src)}
+                      <span class="badge source-badge" title={badge.full}>{badge.short}</span>
+                    {/each}
+                  </div>
+                </td>
                 <td class="col-credit-actions">
                   <div class="row action-row">
                     <button
                       type="button"
                       class="icon-btn icon-restore"
                       title="Eintrag wieder einblenden"
-                      aria-label={`${c.characterName} (${c.speakerName}) wieder einblenden`}
-                      onclick={() => onRestoreCredit(c)}
+                      aria-label={`${row.characterName} (${row.speakerName}) wieder einblenden`}
+                      onclick={() => onRestoreRow(row)}
                       disabled={rowBusy}
                     >
                       <Icon name="eye-off" size={14} />
                     </button>
-                    {#if c.manual}
+                    {#if row.manualCreditId != null}
                       <button
                         type="button"
                         class="sm danger"
-                        onclick={() => onDeleteManualCredit(c)}
+                        title={row.sources.length > 1 ? 'Manuellen Eintrag entfernen' : 'Manuellen Eintrag löschen'}
+                        onclick={() => onDeleteManualCredit(row)}
                         disabled={rowBusy}
                       >
                         Löschen
@@ -1685,6 +2157,94 @@
 
   .delete-confirm {
     margin: 0;
+  }
+
+  .dismissible-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.75rem;
+  }
+
+  .section-heading-actions {
+    gap: 0.4rem;
+  }
+
+  .source-title-link {
+    word-break: break-word;
+  }
+
+  .anisearch-finder {
+    margin-top: 0.6rem;
+  }
+
+  .anisearch-finder-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .candidate-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .candidate-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: 3px;
+    background: var(--surface);
+    cursor: pointer;
+    font-weight: 400;
+  }
+
+  .candidate-row.candidate-disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .candidate-info {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .candidate-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+
+  .anisearch-url-form {
+    margin-top: 0;
+  }
+
+  .cast-table .col-sources {
+    width: 1%;
+    white-space: nowrap;
+  }
+
+  .source-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+  }
+
+  .source-badge {
+    font-size: 0.72rem;
+    padding: 0.05rem 0.35rem;
+    line-height: 1.35;
   }
 
   .sr-only {
