@@ -5,25 +5,48 @@
   import {
     getCharacterTargets,
     getDbSummary,
+    listWorks,
     searchAll,
     type CharacterTarget,
     type DbSummary,
-    type SearchHit
+    type SearchHit,
+    type WorkListItem
   } from '$lib/domain/queries';
   import { errorMessage } from '$lib/errors';
   import { getServices } from '$lib/services';
+  import type { WorkKind } from '$lib/sources/types';
+  import { workKindLabel } from '$lib/sources/urls';
+
+  type TypeFilter = 'all' | WorkKind;
+
+  const TYPE_FILTERS: { key: TypeFilter; label: string; emptyLabel: string }[] = [
+    { key: 'all', label: 'Alle', emptyLabel: 'Werke' },
+    { key: 'film', label: 'Filme', emptyLabel: 'Filme' },
+    { key: 'serie', label: 'Serien', emptyLabel: 'Serien' },
+    { key: 'spiel', label: 'Spiele', emptyLabel: 'Spiele' }
+  ];
 
   let query = $state('');
   let summary = $state<DbSummary | null>(null);
+  let works = $state<WorkListItem[]>([]);
+  let typeFilter = $state<TypeFilter>('all');
   let loadingDb = $state(true);
+  let loadError = $state<string | null>(null);
   let searching = $state(false);
-  let error = $state<string | null>(null);
+  let searchError = $state<string | null>(null);
   let hits = $state<SearchHit[]>([]);
   let characterTargets = $state.raw<Map<number, CharacterTarget>>(new Map());
   let lastSearched = $state('');
 
   const isEmptyDb = $derived(
     summary != null && summary.works === 0 && summary.speakers === 0 && summary.collections === 0
+  );
+  const activeError = $derived(query.trim() !== '' ? (searchError ?? loadError) : loadError);
+  const filteredWorks = $derived(
+    typeFilter === 'all' ? works : works.filter((w) => w.type === typeFilter)
+  );
+  const activeFilterEmptyLabel = $derived(
+    TYPE_FILTERS.find((f) => f.key === typeFilter)?.emptyLabel ?? 'Werke'
   );
   const speakerHits = $derived(hits.filter((h) => h.kind === 'speaker'));
   const characterHits = $derived(hits.filter((h) => h.kind === 'character'));
@@ -42,20 +65,22 @@
       : `/werk/${target.targetId}`;
   }
 
-  // DB-Status einmalig beim Öffnen der Seite laden.
+  // DB-Status und Werkliste beim Öffnen der Seite laden.
   $effect(() => {
     let cancelled = false;
     (async () => {
       try {
         const { db } = await getServices();
-        const s = await getDbSummary(db);
+        const [s, loadedWorks] = await Promise.all([getDbSummary(db), listWorks(db)]);
         if (!cancelled) {
           summary = s;
+          works = loadedWorks;
+          loadError = null;
           loadingDb = false;
         }
       } catch (e) {
         if (!cancelled) {
-          error = errorMessage(e);
+          loadError = errorMessage(e);
           loadingDb = false;
         }
       }
@@ -85,6 +110,7 @@
       hits = [];
       characterTargets = new Map();
       searching = false;
+      searchError = null;
       lastSearched = '';
       if (lastSyncedUrlQ !== '') {
         lastSyncedUrlQ = '';
@@ -115,10 +141,10 @@
         hits = found;
         characterTargets = targets;
         lastSearched = trimmed;
-        error = null;
+        searchError = null;
       } catch (e) {
         if (reqId !== requestCounter) return;
-        error = errorMessage(e);
+        searchError = errorMessage(e);
         hits = [];
         characterTargets = new Map();
       } finally {
@@ -156,9 +182,9 @@
   {/if}
 </form>
 
-{#if error}
+{#if activeError}
   <div class="error-box" role="alert">
-    <strong>Fehler:</strong> {error}
+    <strong>Fehler:</strong> {activeError}
   </div>
 {/if}
 
@@ -179,7 +205,7 @@
 {#if query.trim() !== ''}
   {#if searching && hits.length === 0}
     <p class="muted">Suche …</p>
-  {:else if !searching && hits.length === 0 && !error && !isEmptyDb}
+  {:else if !searching && hits.length === 0 && !activeError && !isEmptyDb}
     <p class="muted">
       Keine Treffer für „{lastSearched || query.trim()}“.
       <a href="/hinzufuegen">Werk hinzufügen</a>
@@ -309,10 +335,88 @@
       </section>
     {/if}
   {/if}
-{:else if !loadingDb && !isEmptyDb}
-  <p class="muted">
-    Suchbegriff eingeben, um Sprecher, Rollen, Werke oder Kollektionen in der lokalen Datenbank zu finden.
-  </p>
+{:else if !loadingDb && !isEmptyDb && !loadError}
+  {#if works.length === 0}
+    <div class="notice-box">
+      <p>
+        <strong>Noch keine Werke vorhanden.</strong>
+        Füge ein Werk hinzu, um hier alle deine Filme, Serien und Spiele im Überblick zu sehen.
+      </p>
+      <p>
+        <a class="btn btn-primary" href="/hinzufuegen">Werk hinzufügen</a>
+      </p>
+    </div>
+  {:else}
+    <section>
+      <div class="section-heading works-head">
+        <span>
+          Werke
+          <span class="badge num">
+            {#if typeFilter === 'all'}
+              {works.length}
+            {:else}
+              {filteredWorks.length} / {works.length}
+            {/if}
+          </span>
+        </span>
+        <div class="filter-group" role="group" aria-label="Werke nach Typ filtern">
+          {#each TYPE_FILTERS as f (f.key)}
+            <button
+              type="button"
+              class="sm"
+              class:primary={typeFilter === f.key}
+              aria-pressed={typeFilter === f.key}
+              onclick={() => (typeFilter = f.key)}
+            >
+              {f.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      {#if filteredWorks.length === 0}
+        <p class="muted">
+          Keine {activeFilterEmptyLabel} vorhanden.
+          <a href="/hinzufuegen">Werk hinzufügen</a>
+        </p>
+      {:else}
+        <table class="works-table">
+          <thead>
+            <tr>
+              <th>Titel</th>
+              <th class="col-type">Typ</th>
+              <th class="col-year">Jahr</th>
+              <th>Kollektion</th>
+              <th class="col-seen">Gesehen</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each filteredWorks as work (work.id)}
+              <tr>
+                <td><a href={`/werk/${work.id}`}>{work.title}</a></td>
+                <td class="col-type"><span class="badge">{workKindLabel(work.type)}</span></td>
+                <td class="col-year muted num">{work.year ?? '–'}</td>
+                <td>
+                  {#if work.collectionId != null && work.collectionName}
+                    <a href={`/kollektion/${work.collectionId}`}>{work.collectionName}</a>
+                  {:else}
+                    <span class="muted">–</span>
+                  {/if}
+                </td>
+                <td class="col-seen">
+                  {#if work.seen}
+                    <span class="seen-mark" title="Gesehen" aria-label="Gesehen">✓</span>
+                  {:else}
+                    <span class="muted" aria-label="Nicht gesehen">–</span>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </section>
+  {/if}
 {/if}
 
 <style>
@@ -347,9 +451,38 @@
     font-size: 0.88rem;
   }
 
-  .col-year {
+  .works-head {
+    align-items: center;
+    flex-wrap: wrap;
+    margin-top: 0.5rem;
+    padding-bottom: 0.35rem;
+  }
+
+  .filter-group {
+    display: inline-flex;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+  }
+
+  .col-type {
     width: 5.5rem;
     white-space: nowrap;
+  }
+
+  .col-year {
+    width: 5rem;
+    white-space: nowrap;
+  }
+
+  .col-seen {
+    width: 5.5rem;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .seen-mark {
+    color: var(--ok);
+    font-weight: 600;
   }
 
   .sr-only {
