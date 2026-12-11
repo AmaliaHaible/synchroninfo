@@ -99,6 +99,17 @@ describe('createConcurrentFetcher', () => {
     expect(sleep).toHaveBeenCalledWith(1000);
   });
 
+  it('caps Retry-After at 30 seconds', async () => {
+    const sleep = vi.fn(async () => {});
+    const raw = vi
+      .fn<(url: string) => Promise<{ status: number; text: string; retryAfter?: string | null }>>()
+      .mockResolvedValueOnce({ status: 429, text: '', retryAfter: '3600' })
+      .mockResolvedValueOnce({ status: 200, text: 'ok' });
+    const fetcher = createConcurrentFetcher(raw, { sleep });
+    await expect(fetcher.text('https://a.de/x')).resolves.toBe('ok');
+    expect(sleep).toHaveBeenCalledWith(30000);
+  });
+
   it('gives up after 3 retries', async () => {
     const sleep = vi.fn(async () => {});
     const raw = vi.fn(async () => ({ status: 429, text: '' }));

@@ -1587,7 +1587,7 @@
   }
 
   button.icon-btn.is-active:disabled {
-    opacity: 0.35;
+    opacity: 0.6;
   }
 
   button.icon-known:hover:not(:disabled) {

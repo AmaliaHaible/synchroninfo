@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createTvdbClient, MissingApiKeyError } from '$lib/meta/tvdb';
+import { CancelledError, createTvdbClient, MissingApiKeyError } from '$lib/meta/tvdb';
 import { HttpError, type Fetcher, type FetchInit } from '$lib/net/fetcher';
 import { getSetting, setSetting } from '$lib/domain/settings';
 import { createTestDb } from '../helpers/test-db';
@@ -279,6 +279,68 @@ describe('tvdb client', () => {
     expect(members.map((m) => `${m.kind}:${m.externalId}`)).toEqual(['series:4321']);
     expect(calls.some((c) => c.url.includes('/movies/'))).toBe(false);
     expect(calls.some((c) => c.url.includes('/series/0'))).toBe(false);
+  });
+});
+
+describe('tvdb client: listMembers cancellation', () => {
+  const entities = Array.from({ length: 12 }, (_, i) => ({ order: i, movieId: i + 1, seriesId: null }));
+  const memberRoutes = (overrides: Record<string, unknown> = {}) => ({
+    '/login': fx('login'),
+    '/lists/111/extended': { data: { entities } },
+    ...Object.fromEntries(entities.map((e) => [`/movies/${e.movieId}/extended`, fx('member-movie-5678')])),
+    ...overrides
+  });
+  const memberCalls = (calls: Call[]) => calls.filter((c) => c.url.includes('/movies/')).length;
+
+  it('starts no further details() calls after a member failed', async () => {
+    const { fetcher, calls } = fakeFetcher(
+      memberRoutes({ '/movies/1/extended': () => new HttpError(500, 'x') }),
+      5
+    );
+    await expect(createTvdbClient(fetcher, key).listMembers('111')).rejects.toMatchObject({ status: 500 });
+    // nur die erste Welle der 5 Arbeiter lief los, kein Nachschub für die übrigen 7
+    expect(memberCalls(calls)).toBeLessThanOrEqual(5);
+  });
+
+  it('starts no further details() calls after cancel and rejects with CancelledError', async () => {
+    const { fetcher, calls } = fakeFetcher(memberRoutes(), 5);
+    let cancelled = false;
+    const progress: number[] = [];
+    let callsAtCancel = -1;
+    const result = createTvdbClient(fetcher, key).listMembers(
+      '111',
+      (done) => {
+        progress.push(done);
+        if (done === 2) {
+          cancelled = true;
+          callsAtCancel = memberCalls(calls);
+        }
+      },
+      { cancelled: () => cancelled }
+    );
+    await expect(result).rejects.toBeInstanceOf(CancelledError);
+    expect(callsAtCancel).toBeGreaterThan(0);
+    expect(memberCalls(calls)).toBe(callsAtCancel);
+    expect(memberCalls(calls)).toBeLessThan(12);
+    // nach dem Abbruch keine weiteren Fortschrittsmeldungen
+    expect(progress).toEqual([1, 2]);
+  });
+
+  it('does not even fetch the list when already cancelled', async () => {
+    const { fetcher, calls } = fakeFetcher(memberRoutes());
+    await expect(
+      createTvdbClient(fetcher, key).listMembers('111', undefined, { cancelled: () => true })
+    ).rejects.toBeInstanceOf(CancelledError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('keeps list order and reports progress per entity with 5 workers', async () => {
+    const { fetcher } = fakeFetcher(memberRoutes(), 2);
+    const progress: [number, number][] = [];
+    const members = await createTvdbClient(fetcher, key).listMembers('111', (d, t) => progress.push([d, t]));
+    expect(members).toHaveLength(12);
+    expect(progress[0]).toEqual([1, 12]);
+    expect(progress[11]).toEqual([12, 12]);
   });
 });
 

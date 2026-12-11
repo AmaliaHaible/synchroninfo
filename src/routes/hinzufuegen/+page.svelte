@@ -56,6 +56,12 @@
   let selectedTvdbListId = $state('');
   let newCollectionName = $state('');
   let newCollectionError = $state<string | null>(null);
+  // Name einer bereits vorhandenen lokalen Kollektion, falls der Neu-Name (ohne Groß-/Kleinschreibung) gleich ist.
+  const duplicateCollectionName = $derived.by(() => {
+    const wanted = newCollectionName.trim().toLowerCase();
+    if (!wanted) return null;
+    return localCollections.find((c) => c.name.trim().toLowerCase() === wanted)?.name ?? null;
+  });
   let addSeen = $state(true);
   let committing = $state(false);
   let commitError = $state<string | null>(null);
@@ -998,6 +1004,11 @@
               </div>
               {#if newCollectionError}
                 <div class="inline-error small" role="alert">{newCollectionError}</div>
+              {:else if collectionMode === 'new' && duplicateCollectionName}
+                <div class="muted small" role="status">
+                  Eine Kollektion „{duplicateCollectionName}“ gibt es bereits – wähle sie lieber oben aus,
+                  statt eine zweite mit demselben Namen anzulegen.
+                </div>
               {/if}
             </div>
           </div>

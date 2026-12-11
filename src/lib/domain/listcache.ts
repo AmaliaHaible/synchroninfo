@@ -1,5 +1,5 @@
 import type { Db } from '$lib/db/db';
-import type { MetaHit, TvdbClient } from '$lib/meta/tvdb';
+import { CancelledError, type CancelSignal, type MetaHit, type TvdbClient } from '$lib/meta/tvdb';
 
 interface MemberRow {
   list_id: string;
@@ -90,14 +90,15 @@ export async function getCachedMissing(
 
 /**
  * Holt die Mitglieder aller TVDB-Listen der Kollektion – Listen nacheinander, Mitglieder parallel –,
- * ohne in die Datenbank zu schreiben. `onProgress` meldet den Fortschritt; `total` wächst, sobald die
+ * ohne in die Datenbank zu schreiben. Ein `signal` bricht ab (`CancelledError`), auch zwischen den Listen. `onProgress` meldet den Fortschritt; `total` wächst, sobald die
  * Größe der nächsten Liste bekannt ist, `missing` enthält die bisher bekannten Treffer ohne lokales Werk.
  */
 export async function fetchCollectionLists(
   db: Db,
   tvdb: TvdbClient,
   collectionId: number,
-  onProgress?: (p: { done: number; total: number; missing: MetaHit[] }) => void
+  onProgress?: (p: { done: number; total: number; missing: MetaHit[] }) => void,
+  signal?: CancelSignal
 ): Promise<{ listId: string; members: MetaHit[] }[]> {
   const listIds = await tvdbListIds(db, collectionId);
   const local = await localKeys(db);
@@ -110,6 +111,7 @@ export async function fetchCollectionLists(
   let failed = false;
 
   for (const listId of listIds) {
+    if (signal?.cancelled()) throw new CancelledError();
     // Treffer der laufenden Liste in Ankunftsreihenfolge.
     const arrived: MetaHit[] = [];
     // Größe der laufenden Liste in Einträgen (inkl. übersprungener), wie von listMembers gemeldet.
@@ -124,7 +126,7 @@ export async function fetchCollectionLists(
         const missing = [...doneMissing];
         collectMissing(arrived, local, new Set(doneSeen), missing);
         onProgress({ done: doneCount + done, total: doneCount + total, missing });
-      });
+      }, signal);
     } catch (e) {
       failed = true;
       throw e;

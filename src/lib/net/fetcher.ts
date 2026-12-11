@@ -82,6 +82,9 @@ export function createRateLimitedFetcher(
  * Fetcher für APIs ohne 1-Anfrage/s-Regel (TVDB): höchstens `maxConcurrent` Anfragen gleichzeitig;
  * bei 429 wird bis zu `maxRetries`-mal nach Retry-After (Sekunden) bzw. 2 s wiederholt.
  */
+/** Obergrenze für Retry-After, damit ein ungünstiger Header die Warteschlange nicht minutenlang blockiert. */
+const MAX_RETRY_AFTER_SECONDS = 30;
+
 export function createConcurrentFetcher(
   raw: RawFetch,
   opts: { maxConcurrent?: number; maxRetries?: number; sleep?: (ms: number) => Promise<void> } = {}
@@ -110,7 +113,7 @@ export function createConcurrentFetcher(
 
   function retryDelayMs(retryAfter: string | null | undefined): number {
     const seconds = retryAfter ? Number(retryAfter.trim()) : NaN;
-    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 2000;
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds, MAX_RETRY_AFTER_SECONDS) * 1000 : 2000;
   }
 
   async function request(url: string, init: FetchInit): Promise<string> {

@@ -29,15 +29,32 @@ export interface TvdbClient {
   searchBoth(query: string): Promise<{ hits: MetaHit[]; errors: string[] }>;
   /**
    * Mitglieder einer Liste in Listenreihenfolge. `onProgress` meldet jedes erledigte Mitglied
-   * (auch übersprungene, dann mit `hit` null) in Abschlussreihenfolge.
+   * (auch übersprungene, dann mit `hit` null) in Abschlussreihenfolge. Meldet `signal.cancelled()` true,
+   * werden keine weiteren Abfragen gestartet und der Aufruf endet mit `CancelledError`.
    */
   listMembers(
     listId: string,
-    onProgress?: (done: number, total: number, hit: MetaHit | null) => void
+    onProgress?: (done: number, total: number, hit: MetaHit | null) => void,
+    signal?: CancelSignal
   ): Promise<MetaHit[]>;
   /** Ein Werk mit deutschem Titel und Erscheinungsdatum; null, wenn es bei TVDB nicht (mehr) existiert. */
   details(kind: 'movie' | 'series', externalId: string): Promise<MetaHit | null>;
 }
+
+/** Abbruch von außen: `cancelled()` wird vor jeder neuen Abfrage geprüft. */
+export interface CancelSignal {
+  cancelled(): boolean;
+}
+
+export class CancelledError extends Error {
+  constructor() {
+    super('Abgebrochen');
+    this.name = 'CancelledError';
+  }
+}
+
+/** Anzahl paralleler Abfragen pro Liste (entspricht dem Limit des TVDB-Fetchers). */
+const MEMBER_WORKERS = 5;
 
 export class MissingApiKeyError extends Error {
   constructor() {
@@ -229,19 +246,33 @@ export function createTvdbClient(fetcher: Fetcher, getApiKey: () => Promise<stri
       }));
     },
 
-    async listMembers(listId, onProgress) {
+    async listMembers(listId, onProgress, signal) {
+      if (signal?.cancelled()) throw new CancelledError();
       const res = await get<{ data: ListExtended }>(`/lists/${encodeURIComponent(listId)}/extended`);
       const entities = res.data.entities ?? [];
+      const results: (MetaHit | null)[] = new Array(entities.length).fill(null);
+      let next = 0;
       let done = 0;
-      // Alle Mitglieder gleichzeitig anstoßen; der Fetcher begrenzt die Parallelität.
-      const results = await Promise.all(
-        entities.map(async (e) => {
+      let failure: { error: unknown } | null = null;
+      // Feste Arbeiterzahl statt aller Abfragen auf einmal: Abbruch oder Fehler stoppt den Nachschub,
+      // sodass keine verworfenen Abfragen die gemeinsame Warteschlange blockieren.
+      async function worker(): Promise<void> {
+        while (!failure && !signal?.cancelled() && next < entities.length) {
+          const index = next++;
+          const e = entities[index];
           const kind = e.movieId ? 'movie' : e.seriesId ? 'series' : null;
-          const hit = kind ? await details(kind, String(kind === 'movie' ? e.movieId : e.seriesId)) : null;
-          onProgress?.(++done, entities.length, hit);
-          return hit;
-        })
-      );
+          try {
+            const hit = kind ? await details(kind, String(kind === 'movie' ? e.movieId : e.seriesId)) : null;
+            results[index] = hit;
+            if (!signal?.cancelled()) onProgress?.(++done, entities.length, hit);
+          } catch (err) {
+            failure ??= { error: err };
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(MEMBER_WORKERS, entities.length) }, worker));
+      if (failure) throw (failure as { error: unknown }).error;
+      if (signal?.cancelled()) throw new CancelledError();
       return results.filter((h): h is MetaHit => h !== null);
     }
   };

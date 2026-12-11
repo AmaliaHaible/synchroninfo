@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Db } from '$lib/db/db';
 import { fetchCollectionLists, getCachedMissing, storeListMembers } from '$lib/domain/listcache';
 import { createCollection, createWork } from '$lib/domain/works';
-import type { MetaHit, TvdbClient } from '$lib/meta/tvdb';
+import { CancelledError, type MetaHit, type TvdbClient } from '$lib/meta/tvdb';
 import { createTestDb } from '../helpers/test-db';
 
 function hit(
@@ -245,5 +245,25 @@ describe('fetchCollectionLists', () => {
     await expect(fetchCollectionLists(db, tvdb, cid, (p) => calls.push(p.done))).rejects.toThrow('HTTP 500');
     late?.(2, 3, hit('2'));
     expect(calls).toEqual([1]);
+  });
+
+  it('passes the signal on and stops between lists when cancelled', async () => {
+    const db = await createTestDb();
+    const cid = await setupCollection(db, '20', '30');
+    let cancelled = false;
+    const asked: string[] = [];
+    const signals: unknown[] = [];
+    const signal = { cancelled: () => cancelled };
+    const tvdb = fakeTvdb({
+      async listMembers(listId, _onProgress, sig) {
+        asked.push(listId);
+        signals.push(sig);
+        cancelled = true; // Abbruch, während die erste Liste noch läuft
+        return [hit('1')];
+      }
+    });
+    await expect(fetchCollectionLists(db, tvdb, cid, undefined, signal)).rejects.toBeInstanceOf(CancelledError);
+    expect(asked).toEqual(['20']);
+    expect(signals[0]).toBe(signal);
   });
 });

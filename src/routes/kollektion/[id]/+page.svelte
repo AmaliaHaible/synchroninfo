@@ -17,7 +17,7 @@
     setWorkCollection
   } from '$lib/domain/works';
   import { errorMessage } from '$lib/errors';
-  import { MissingApiKeyError, type MetaHit } from '$lib/meta/tvdb';
+  import { CancelledError, MissingApiKeyError, type MetaHit } from '$lib/meta/tvdb';
   import { getServices, serialize } from '$lib/services';
   import { workKindLabel } from '$lib/sources/urls';
   import { normName } from '$lib/text/normalize';
@@ -107,6 +107,8 @@
   let missingProgress = $state<{ done: number; total: number } | null>(null);
   let liveMissing = $state<MetaHit[]>([]);
   let missingError = $state<string | null>(null);
+  // Phase, in der der Fehler auftrat: Laden von TVDB oder Speichern/Neuladen der lokalen Daten.
+  let missingErrorPhase = $state<'fetch' | 'store'>('fetch');
   let missingApiKey = $state(false);
 
   // Rollen: Umbenennen & „Kenne ich“
@@ -173,14 +175,24 @@
     missingApiKey = false;
     missingProgress = null;
     liveMissing = [];
+    missingErrorPhase = 'fetch';
+    const isStale = () => seq !== missingSeq || collectionId !== id;
     try {
       const { db, tvdb } = await getServices();
-      const lists = await fetchCollectionLists(db, tvdb, id, (p) => {
-        if (seq !== missingSeq || collectionId !== id) return;
-        missingProgress = { done: p.done, total: p.total };
-        liveMissing = p.missing;
-      });
+      const lists = await fetchCollectionLists(
+        db,
+        tvdb,
+        id,
+        (p) => {
+          if (isStale()) return;
+          missingProgress = { done: p.done, total: p.total };
+          liveMissing = p.missing;
+        },
+        // Beim Verlassen/Wechsel der Kollektion keine weiteren TVDB-Abfragen starten.
+        { cancelled: isStale }
+      );
       if (seq !== missingSeq || collectionId !== id) return;
+      missingErrorPhase = 'store';
       await serialize(async () => {
         for (const l of lists) {
           await storeListMembers(db, l.listId, l.members);
@@ -193,7 +205,7 @@
       missingFetchedAt = cached.fetchedAt;
       missingComplete = cached.complete;
     } catch (e) {
-      if (seq !== missingSeq || collectionId !== id) return;
+      if (e instanceof CancelledError || seq !== missingSeq || collectionId !== id) return;
       if (e instanceof MissingApiKeyError) {
         missingApiKey = true;
       } else {
@@ -748,7 +760,8 @@
       </div>
     {:else if missingError}
       <div class="error-box" role="alert">
-        <strong>Fehler beim Laden von TVDB:</strong> {missingError}
+        <strong>{missingErrorPhase === 'store' ? 'Fehler beim Speichern' : 'Fehler beim Laden von TVDB'}:</strong>
+        {missingError}
       </div>
     {/if}
 
