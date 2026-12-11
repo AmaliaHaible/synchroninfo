@@ -1,14 +1,9 @@
-import type { Db } from "$lib/db/db";
-import type { SourceId, WorkKind } from "$lib/sources/types";
-import { normName, searchText } from "$lib/text/normalize";
-import { applyOverride, cleanupOrphans, overrideKey } from "./importer";
-import {
-  reassignScope,
-  resolveCharacter,
-  resolveSpeaker,
-  scopeOf,
-} from "./resolve";
-import type { Scope } from "./types";
+import type { Db } from '$lib/db/db';
+import type { SourceId, WorkKind } from '$lib/sources/types';
+import { normName, searchText } from '$lib/text/normalize';
+import { applyOverride, cleanupOrphans, overrideKey } from './importer';
+import { reassignScope, resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
+import type { Scope } from './types';
 
 export interface NewWork {
   type: WorkKind;
@@ -17,7 +12,7 @@ export interface NewWork {
   year?: number | null;
   imageUrl?: string | null;
   tvdbId?: string | null;
-  tvdbKind?: "movie" | "series" | null;
+  tvdbKind?: 'movie' | 'series' | null;
   manual?: boolean;
 }
 
@@ -27,10 +22,7 @@ interface WorkRow {
 }
 
 async function getWork(db: Db, workId: number): Promise<WorkRow> {
-  const rows = await db.select<WorkRow>(
-    "SELECT id, collection_id FROM work WHERE id = ?",
-    [workId],
-  );
+  const rows = await db.select<WorkRow>('SELECT id, collection_id FROM work WHERE id = ?', [workId]);
   if (rows.length === 0) throw new Error(`Werk ${workId} nicht gefunden`);
   return rows[0];
 }
@@ -54,8 +46,8 @@ export async function createWork(db: Db, w: NewWork): Promise<number> {
       w.tvdbId ?? null,
       w.tvdbKind ?? null,
       w.manual ? 1 : 0,
-      searchText(w.title, w.originalTitle),
-    ],
+      searchText(w.title, w.originalTitle)
+    ]
   );
   return r.lastInsertId;
 }
@@ -63,28 +55,18 @@ export async function createWork(db: Db, w: NewWork): Promise<number> {
 /** Löscht ein Werk samt Zuordnungen, Credits, Overrides und den Daten seines w:-Scopes. */
 export async function deleteWork(db: Db, workId: number): Promise<void> {
   const scope = `w:${workId}`;
-  await db.execute("DELETE FROM credit_override WHERE work_id = ?", [workId]);
-  await db.execute("DELETE FROM credit WHERE work_id = ?", [workId]);
-  await db.execute("DELETE FROM source_mapping WHERE work_id = ?", [workId]);
-  await db.execute("DELETE FROM work WHERE id = ?", [workId]);
-  await db.execute(
-    "DELETE FROM known_role WHERE character_id IN (SELECT id FROM character WHERE scope = ?)",
-    [scope],
-  );
-  await db.execute("DELETE FROM character WHERE scope = ?", [scope]);
-  await db.execute("DELETE FROM rename_rule WHERE scope = ?", [scope]);
+  await db.execute('DELETE FROM credit_override WHERE work_id = ?', [workId]);
+  await db.execute('DELETE FROM credit WHERE work_id = ?', [workId]);
+  await db.execute('DELETE FROM source_mapping WHERE work_id = ?', [workId]);
+  await db.execute('DELETE FROM work WHERE id = ?', [workId]);
+  await db.execute('DELETE FROM known_role WHERE character_id IN (SELECT id FROM character WHERE scope = ?)', [scope]);
+  await db.execute('DELETE FROM character WHERE scope = ?', [scope]);
+  await db.execute('DELETE FROM rename_rule WHERE scope = ?', [scope]);
   await cleanupOrphans(db);
 }
 
-export async function setSeen(
-  db: Db,
-  workId: number,
-  seen: boolean,
-): Promise<void> {
-  await db.execute("UPDATE work SET seen = ? WHERE id = ?", [
-    seen ? 1 : 0,
-    workId,
-  ]);
+export async function setSeen(db: Db, workId: number, seen: boolean): Promise<void> {
+  await db.execute('UPDATE work SET seen = ? WHERE id = ?', [seen ? 1 : 0, workId]);
 }
 
 // ---------- Quell-Zuordnungen / Fassungen ----------
@@ -94,43 +76,31 @@ export async function addMapping(
   workId: number,
   source: SourceId,
   url: string,
-  versionLabel: string | null = null,
+  versionLabel: string | null = null
 ): Promise<number> {
-  const r = await db.execute(
-    "INSERT INTO source_mapping (work_id, source, url, version_label) VALUES (?, ?, ?, ?)",
-    [workId, source, url, versionLabel],
-  );
+  const r = await db.execute('INSERT INTO source_mapping (work_id, source, url, version_label) VALUES (?, ?, ?, ?)', [
+    workId,
+    source,
+    url,
+    versionLabel
+  ]);
   return r.lastInsertId;
 }
 
 /** Entfernt eine Zuordnung samt ihrer gescrapten Credits; „meine Fassung“ wird ggf. zurückgesetzt. */
 export async function removeMapping(db: Db, mappingId: number): Promise<void> {
-  await db.execute(
-    "UPDATE work SET my_version_mapping_id = NULL WHERE my_version_mapping_id = ?",
-    [mappingId],
-  );
-  await db.execute("DELETE FROM credit WHERE mapping_id = ?", [mappingId]);
-  await db.execute("DELETE FROM source_mapping WHERE id = ?", [mappingId]);
+  await db.execute('UPDATE work SET my_version_mapping_id = NULL WHERE my_version_mapping_id = ?', [mappingId]);
+  await db.execute('DELETE FROM credit WHERE mapping_id = ?', [mappingId]);
+  await db.execute('DELETE FROM source_mapping WHERE id = ?', [mappingId]);
   await cleanupOrphans(db);
 }
 
-export async function setMyVersion(
-  db: Db,
-  workId: number,
-  mappingId: number | null,
-): Promise<void> {
+export async function setMyVersion(db: Db, workId: number, mappingId: number | null): Promise<void> {
   if (mappingId != null) {
-    const rows = await db.select(
-      "SELECT id FROM source_mapping WHERE id = ? AND work_id = ?",
-      [mappingId, workId],
-    );
-    if (rows.length === 0)
-      throw new Error(`Zuordnung ${mappingId} gehört nicht zu Werk ${workId}`);
+    const rows = await db.select('SELECT id FROM source_mapping WHERE id = ? AND work_id = ?', [mappingId, workId]);
+    if (rows.length === 0) throw new Error(`Zuordnung ${mappingId} gehört nicht zu Werk ${workId}`);
   }
-  await db.execute("UPDATE work SET my_version_mapping_id = ? WHERE id = ?", [
-    mappingId,
-    workId,
-  ]);
+  await db.execute('UPDATE work SET my_version_mapping_id = ? WHERE id = ?', [mappingId, workId]);
 }
 
 // ---------- Kollektionen ----------
@@ -138,101 +108,99 @@ export async function setMyVersion(
 export async function createCollection(
   db: Db,
   name: string,
-  ref?: { provider: "tvdb"; externalId: string; name: string },
+  ref?: { provider: 'tvdb'; externalId: string; name: string }
 ): Promise<number> {
-  const id = (
-    await db.execute(
-      "INSERT INTO collection (name, search_text) VALUES (?, ?)",
-      [name, searchText(name)],
-    )
-  ).lastInsertId;
+  const id = (await db.execute('INSERT INTO collection (name, search_text) VALUES (?, ?)', [name, searchText(name)]))
+    .lastInsertId;
   if (ref) {
-    await db.execute(
-      "INSERT INTO collection_ref (collection_id, provider, external_id, name) VALUES (?, ?, ?, ?)",
-      [id, ref.provider, ref.externalId, ref.name],
-    );
+    await db.execute('INSERT INTO collection_ref (collection_id, provider, external_id, name) VALUES (?, ?, ?, ?)', [
+      id,
+      ref.provider,
+      ref.externalId,
+      ref.name
+    ]);
   }
   return id;
 }
 
-export async function findCollectionByRef(
-  db: Db,
-  provider: "tvdb",
-  externalId: string,
-): Promise<number | null> {
+export async function findCollectionByRef(db: Db, provider: 'tvdb', externalId: string): Promise<number | null> {
   const rows = await db.select<{ collection_id: number }>(
-    "SELECT collection_id FROM collection_ref WHERE provider = ? AND external_id = ?",
-    [provider, externalId],
+    'SELECT collection_id FROM collection_ref WHERE provider = ? AND external_id = ?',
+    [provider, externalId]
   );
   return rows[0]?.collection_id ?? null;
 }
 
-export async function renameCollection(
-  db: Db,
-  id: number,
-  name: string,
-): Promise<void> {
-  await db.execute(
-    "UPDATE collection SET name = ?, search_text = ? WHERE id = ?",
-    [name, searchText(name), id],
-  );
+export async function renameCollection(db: Db, id: number, name: string): Promise<void> {
+  await db.execute('UPDATE collection SET name = ?, search_text = ? WHERE id = ?', [name, searchText(name), id]);
 }
 
 /**
  * Hängt ein Werk in eine andere Kollektion (oder keine). Umbenennungsregeln eines w:-Scopes ziehen mit,
  * die Rollen werden in beiden Scopes neu zugeordnet; „kenne ich“ der Rollen dieses Werks wandert mit.
  */
-export async function setWorkCollection(
-  db: Db,
-  workId: number,
-  collectionId: number | null,
-): Promise<void> {
+export async function setWorkCollection(db: Db, workId: number, collectionId: number | null): Promise<void> {
   const work = await getWork(db, workId);
   const s1 = scopeOf(work);
   const s2 = scopeOf({ id: workId, collection_id: collectionId });
   if (s1 === s2) return;
 
-  if (s1.startsWith("w:")) {
+  // Umbenennungen dürfen nie verloren gehen; vorhandene Regeln des Ziel-Scopes haben Vorrang.
+  if (s1.startsWith('w:')) {
     await db.execute(
-      "INSERT OR IGNORE INTO rename_rule (scope, from_norm, to_name) SELECT ?, from_norm, to_name FROM rename_rule WHERE scope = ?",
-      [s2, s1],
+      'INSERT OR IGNORE INTO rename_rule (scope, from_norm, to_name) SELECT ?, from_norm, to_name FROM rename_rule WHERE scope = ?',
+      [s2, s1]
     );
+  } else {
+    // Aus einer Kollektion nur die Regeln mitnehmen, die Quellnamen dieses Werks betreffen.
+    const raws = await db.select<{ raw_role: string }>('SELECT DISTINCT raw_role FROM credit WHERE work_id = ?', [
+      workId
+    ]);
+    const norms = new Set(raws.map((r) => normName(r.raw_role)));
+    const rules = await db.select<{ from_norm: string; to_name: string }>(
+      'SELECT from_norm, to_name FROM rename_rule WHERE scope = ?',
+      [s1]
+    );
+    for (const rule of rules) {
+      if (!norms.has(rule.from_norm)) continue;
+      await db.execute('INSERT OR IGNORE INTO rename_rule (scope, from_norm, to_name) VALUES (?, ?, ?)', [
+        s2,
+        rule.from_norm,
+        rule.to_name
+      ]);
+    }
   }
 
   // „kenne ich“ je Rolle der Credits dieses Werks merken (die alte Rolle bleibt ggf. für andere Werke bestehen).
   const before = await db.select<{ id: number; character_id: number }>(
-    "SELECT id, character_id FROM credit WHERE work_id = ?",
-    [workId],
+    'SELECT id, character_id FROM credit WHERE work_id = ?',
+    [workId]
   );
   const known = await db.select<{ character_id: number; speaker_id: number }>(
-    "SELECT character_id, speaker_id FROM known_role WHERE character_id IN (SELECT character_id FROM credit WHERE work_id = ?)",
-    [workId],
+    'SELECT character_id, speaker_id FROM known_role WHERE character_id IN (SELECT character_id FROM credit WHERE work_id = ?)',
+    [workId]
   );
 
-  await db.execute("UPDATE work SET collection_id = ? WHERE id = ?", [
-    collectionId,
-    workId,
-  ]);
+  await db.execute('UPDATE work SET collection_id = ? WHERE id = ?', [collectionId, workId]);
   await reassignScope(db, s1);
   await reassignScope(db, s2);
 
   const after = new Map(
     (
-      await db.select<{ id: number; character_id: number }>(
-        "SELECT id, character_id FROM credit WHERE work_id = ?",
-        [workId],
-      )
-    ).map((c) => [c.id, c.character_id]),
+      await db.select<{ id: number; character_id: number }>('SELECT id, character_id FROM credit WHERE work_id = ?', [
+        workId
+      ])
+    ).map((c) => [c.id, c.character_id])
   );
   for (const c of before) {
     const target = after.get(c.id);
     if (target == null || target === c.character_id) continue;
     for (const k of known) {
       if (k.character_id !== c.character_id) continue;
-      await db.execute(
-        "INSERT OR IGNORE INTO known_role (character_id, speaker_id) VALUES (?, ?)",
-        [target, k.speaker_id],
-      );
+      await db.execute('INSERT OR IGNORE INTO known_role (character_id, speaker_id) VALUES (?, ?)', [
+        target,
+        k.speaker_id
+      ]);
     }
   }
 }
@@ -243,93 +211,83 @@ export async function setWorkCollection(
  * Benennt eine Rolle um, indem für ihre Quellnamen Umbenennungsregeln im Scope gesetzt werden.
  * Gibt es dort schon eine Rolle mit dem neuen Namen, werden beide zusammengeführt (die id kann sich ändern).
  */
-export async function renameCharacter(
-  db: Db,
-  characterId: number,
-  newName: string,
-): Promise<void> {
+export async function renameCharacter(db: Db, characterId: number, newName: string): Promise<void> {
   const rows = await db.select<{ scope: Scope; norm_name: string }>(
-    "SELECT scope, norm_name FROM character WHERE id = ?",
-    [characterId],
+    'SELECT scope, norm_name FROM character WHERE id = ?',
+    [characterId]
   );
   if (rows.length === 0) throw new Error(`Rolle ${characterId} nicht gefunden`);
   const { scope, norm_name: oldNorm } = rows[0];
   const newNorm = normName(newName);
 
+  const raws = await db.select<{ raw_role: string }>('SELECT DISTINCT raw_role FROM credit WHERE character_id = ?', [
+    characterId
+  ]);
+
   if (newNorm === oldNorm) {
-    await db.execute("UPDATE character SET name = ? WHERE id = ?", [
-      newName,
-      characterId,
-    ]);
+    // Nur Schreibweise: Rolle bleibt, Regeln halten die neue Schreibweise auch über Scope-Wechsel fest.
+    await db.execute('UPDATE character SET name = ? WHERE id = ?', [newName, characterId]);
+    for (const r of raws) await upsertRule(db, scope, normName(r.raw_role), newName);
+    await repointRules(db, scope, oldNorm, newName);
     return;
   }
 
-  const raws = await db.select<{ raw_role: string }>(
-    "SELECT DISTINCT raw_role FROM credit WHERE character_id = ?",
-    [characterId],
-  );
   if (raws.length === 0) {
-    const existing = await db.select<{ id: number }>(
-      "SELECT id FROM character WHERE scope = ? AND norm_name = ?",
-      [scope, newNorm],
-    );
+    await repointRules(db, scope, oldNorm, newName);
+    const existing = await db.select<{ id: number }>('SELECT id FROM character WHERE scope = ? AND norm_name = ?', [
+      scope,
+      newNorm
+    ]);
     if (existing.length === 0) {
-      await db.execute(
-        "UPDATE character SET name = ?, norm_name = ? WHERE id = ?",
-        [newName, newNorm, characterId],
-      );
+      await db.execute('UPDATE character SET name = ?, norm_name = ? WHERE id = ?', [newName, newNorm, characterId]);
       return;
     }
     const targetId = existing[0].id;
     await db.execute(
-      "INSERT OR IGNORE INTO known_role (character_id, speaker_id) SELECT ?, speaker_id FROM known_role WHERE character_id = ?",
-      [targetId, characterId],
+      'INSERT OR IGNORE INTO known_role (character_id, speaker_id) SELECT ?, speaker_id FROM known_role WHERE character_id = ?',
+      [targetId, characterId]
     );
     await db.execute(
-      "UPDATE character SET image_url = (SELECT image_url FROM character WHERE id = ?) WHERE id = ? AND image_url IS NULL",
-      [characterId, targetId],
+      'UPDATE character SET image_url = (SELECT image_url FROM character WHERE id = ?) WHERE id = ? AND image_url IS NULL',
+      [characterId, targetId]
     );
-    await db.execute("DELETE FROM known_role WHERE character_id = ?", [
-      characterId,
-    ]);
-    await db.execute("DELETE FROM character WHERE id = ?", [characterId]);
+    await db.execute('DELETE FROM known_role WHERE character_id = ?', [characterId]);
+    await db.execute('DELETE FROM character WHERE id = ?', [characterId]);
     return;
   }
 
-  for (const r of raws) {
-    await db.execute(
-      `INSERT INTO rename_rule (scope, from_norm, to_name) VALUES (?, ?, ?)
-       ON CONFLICT (scope, from_norm) DO UPDATE SET to_name = excluded.to_name`,
-      [scope, normName(r.raw_role), newName],
-    );
-  }
-  // Regeln, die bisher auf den alten Namen zeigten (z. B. für gerade nicht vorhandene Credits), ziehen mit.
-  const rules = await db.select<{ id: number; to_name: string }>(
-    "SELECT id, to_name FROM rename_rule WHERE scope = ?",
-    [scope],
-  );
-  for (const rule of rules) {
-    if (normName(rule.to_name) === oldNorm) {
-      await db.execute("UPDATE rename_rule SET to_name = ? WHERE id = ?", [
-        newName,
-        rule.id,
-      ]);
-    }
-  }
+  for (const r of raws) await upsertRule(db, scope, normName(r.raw_role), newName);
+  await repointRules(db, scope, oldNorm, newName);
   await reassignScope(db, scope);
 }
 
-export async function setKnown(
-  db: Db,
-  characterId: number,
-  speakerId: number,
-  known: boolean,
-): Promise<void> {
+async function upsertRule(db: Db, scope: Scope, fromNorm: string, toName: string): Promise<void> {
+  await db.execute(
+    `INSERT INTO rename_rule (scope, from_norm, to_name) VALUES (?, ?, ?)
+     ON CONFLICT (scope, from_norm) DO UPDATE SET to_name = excluded.to_name`,
+    [scope, fromNorm, toName]
+  );
+}
+
+/** Regeln, die bisher auf den alten Namen zeigten (z. B. für gerade nicht vorhandene Credits), ziehen mit. */
+async function repointRules(db: Db, scope: Scope, oldNorm: string, newName: string): Promise<void> {
+  const rules = await db.select<{ id: number; to_name: string }>(
+    'SELECT id, to_name FROM rename_rule WHERE scope = ?',
+    [scope]
+  );
+  for (const rule of rules) {
+    if (normName(rule.to_name) === oldNorm) {
+      await db.execute('UPDATE rename_rule SET to_name = ? WHERE id = ?', [newName, rule.id]);
+    }
+  }
+}
+
+export async function setKnown(db: Db, characterId: number, speakerId: number, known: boolean): Promise<void> {
   await db.execute(
     known
-      ? "INSERT OR IGNORE INTO known_role (character_id, speaker_id) VALUES (?, ?)"
-      : "DELETE FROM known_role WHERE character_id = ? AND speaker_id = ?",
-    [characterId, speakerId],
+      ? 'INSERT OR IGNORE INTO known_role (character_id, speaker_id) VALUES (?, ?)'
+      : 'DELETE FROM known_role WHERE character_id = ? AND speaker_id = ?',
+    [characterId, speakerId]
   );
 }
 
@@ -340,38 +298,25 @@ export async function addManualCredit(
   workId: number,
   roleName: string,
   speakerName: string,
-  isMain: boolean,
+  isMain: boolean
 ): Promise<number> {
   const work = await getWork(db, workId);
   const characterId = await resolveCharacter(db, scopeOf(work), roleName);
-  const speakerId = await resolveSpeaker(db, speakerName, null, "manual");
+  const speakerId = await resolveSpeaker(db, speakerName, null, 'manual');
   const [pos] = await db.select<{ p: number }>(
-    "SELECT COALESCE(MAX(position), 0) + 1 AS p FROM credit WHERE work_id = ?",
-    [workId],
+    'SELECT COALESCE(MAX(position), 0) + 1 AS p FROM credit WHERE work_id = ?',
+    [workId]
   );
   const r = await db.execute(
     `INSERT INTO credit (work_id, mapping_id, character_id, speaker_id, raw_role, raw_speaker, is_main, hidden, position)
      VALUES (?, NULL, ?, ?, ?, ?, ?, 0, ?)`,
-    [
-      workId,
-      characterId,
-      speakerId,
-      roleName,
-      speakerName,
-      isMain ? 1 : 0,
-      Number(pos.p),
-    ],
+    [workId, characterId, speakerId, roleName, speakerName, isMain ? 1 : 0, Number(pos.p)]
   );
   return r.lastInsertId;
 }
 
-export async function deleteManualCredit(
-  db: Db,
-  creditId: number,
-): Promise<void> {
-  await db.execute("DELETE FROM credit WHERE id = ? AND mapping_id IS NULL", [
-    creditId,
-  ]);
+export async function deleteManualCredit(db: Db, creditId: number): Promise<void> {
+  await db.execute('DELETE FROM credit WHERE id = ? AND mapping_id IS NULL', [creditId]);
   await cleanupOrphans(db);
 }
 
@@ -387,45 +332,34 @@ export async function setCreditOverride(
     hidden?: boolean | null;
     speakerId?: number | null;
     isMain?: boolean | null;
-  },
+  }
 ): Promise<void> {
   const rows = await db.select<{
     work_id: number;
     mapping_id: number | null;
     raw_role: string;
     raw_speaker: string;
-  }>(
-    "SELECT work_id, mapping_id, raw_role, raw_speaker FROM credit WHERE id = ?",
-    [creditId],
-  );
+  }>('SELECT work_id, mapping_id, raw_role, raw_speaker FROM credit WHERE id = ?', [creditId]);
   if (rows.length === 0) throw new Error(`Credit ${creditId} nicht gefunden`);
   const c = rows[0];
 
   if (c.mapping_id == null) {
     if (o.hidden !== undefined)
-      await db.execute("UPDATE credit SET hidden = ? WHERE id = ?", [
-        o.hidden ? 1 : 0,
-        creditId,
-      ]);
+      await db.execute('UPDATE credit SET hidden = ? WHERE id = ?', [o.hidden ? 1 : 0, creditId]);
     if (o.isMain !== undefined)
-      await db.execute("UPDATE credit SET is_main = ? WHERE id = ?", [
-        o.isMain ? 1 : 0,
-        creditId,
-      ]);
+      await db.execute('UPDATE credit SET is_main = ? WHERE id = ?', [o.isMain ? 1 : 0, creditId]);
     if (o.speakerId != null) {
-      await db.execute("UPDATE credit SET speaker_id = ? WHERE id = ?", [
-        o.speakerId,
-        creditId,
-      ]);
+      await db.execute('UPDATE credit SET speaker_id = ? WHERE id = ?', [o.speakerId, creditId]);
       await cleanupOrphans(db);
     }
     return;
   }
 
-  const [{ source }] = await db.select<{ source: SourceId }>(
-    "SELECT source FROM source_mapping WHERE id = ?",
-    [c.mapping_id],
-  );
+  const mappings = await db.select<{ source: SourceId }>('SELECT source FROM source_mapping WHERE id = ?', [
+    c.mapping_id
+  ]);
+  if (mappings.length === 0) throw new Error(`Zuordnung ${c.mapping_id} von Credit ${creditId} nicht gefunden`);
+  const source = mappings[0].source;
   const key = overrideKey(c.raw_role, c.raw_speaker);
   const keyParams = [c.work_id, source, key.roleNorm, key.speakerNorm];
   const existing = await db.select<{
@@ -433,8 +367,8 @@ export async function setCreditOverride(
     speaker_id: number | null;
     is_main: number | null;
   }>(
-    "SELECT hidden, speaker_id, is_main FROM credit_override WHERE work_id = ? AND source = ? AND role_norm = ? AND speaker_norm = ?",
-    keyParams,
+    'SELECT hidden, speaker_id, is_main FROM credit_override WHERE work_id = ? AND source = ? AND role_norm = ? AND speaker_norm = ?',
+    keyParams
   );
   const prev = existing[0] ?? { hidden: null, speaker_id: null, is_main: null };
   const hidden = o.hidden === undefined ? prev.hidden : flag(o.hidden);
@@ -443,8 +377,8 @@ export async function setCreditOverride(
 
   if (hidden == null && speakerId == null && isMain == null) {
     await db.execute(
-      "DELETE FROM credit_override WHERE work_id = ? AND source = ? AND role_norm = ? AND speaker_norm = ?",
-      keyParams,
+      'DELETE FROM credit_override WHERE work_id = ? AND source = ? AND role_norm = ? AND speaker_norm = ?',
+      keyParams
     );
   } else {
     await db.execute(
@@ -452,7 +386,7 @@ export async function setCreditOverride(
        VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (work_id, source, role_norm, speaker_norm)
        DO UPDATE SET hidden = excluded.hidden, speaker_id = excluded.speaker_id, is_main = excluded.is_main`,
-      [...keyParams, hidden, speakerId, isMain],
+      [...keyParams, hidden, speakerId, isMain]
     );
   }
 
@@ -465,24 +399,15 @@ export async function setCreditOverride(
   }>(
     `SELECT c.id, c.raw_role, c.raw_speaker, c.raw_speaker_url
      FROM credit c JOIN source_mapping m ON m.id = c.mapping_id WHERE c.work_id = ? AND m.source = ?`,
-    [c.work_id, source],
+    [c.work_id, source]
   );
   for (const m of matching) {
     const k = overrideKey(m.raw_role, m.raw_speaker);
-    if (k.roleNorm !== key.roleNorm || k.speakerNorm !== key.speakerNorm)
-      continue;
+    if (k.roleNorm !== key.roleNorm || k.speakerNorm !== key.speakerNorm) continue;
     if (speakerId == null) {
       // Ohne Sprecher-Override gilt wieder der Sprecher der Quelle.
-      const sourceSpeaker = await resolveSpeaker(
-        db,
-        m.raw_speaker,
-        m.raw_speaker_url,
-        source,
-      );
-      await db.execute("UPDATE credit SET speaker_id = ? WHERE id = ?", [
-        sourceSpeaker,
-        m.id,
-      ]);
+      const sourceSpeaker = await resolveSpeaker(db, m.raw_speaker, m.raw_speaker_url, source);
+      await db.execute('UPDATE credit SET speaker_id = ? WHERE id = ?', [sourceSpeaker, m.id]);
     }
     await applyOverride(db, m.id);
   }
@@ -492,71 +417,44 @@ export async function setCreditOverride(
 // ---------- Sprecher ----------
 
 /** Führt mergeId in keepId zusammen: Refs, Credits, „kenne ich“ und Overrides wandern, dann wird mergeId gelöscht. */
-export async function mergeSpeakers(
-  db: Db,
-  keepId: number,
-  mergeId: number,
-): Promise<void> {
+export async function mergeSpeakers(db: Db, keepId: number, mergeId: number): Promise<void> {
   if (keepId === mergeId) return;
+  await db.execute('UPDATE speaker_ref SET speaker_id = ? WHERE speaker_id = ?', [keepId, mergeId]);
+  await db.execute('UPDATE credit SET speaker_id = ? WHERE speaker_id = ?', [keepId, mergeId]);
+  await db.execute('UPDATE credit_override SET speaker_id = ? WHERE speaker_id = ?', [keepId, mergeId]);
   await db.execute(
-    "UPDATE speaker_ref SET speaker_id = ? WHERE speaker_id = ?",
-    [keepId, mergeId],
+    'INSERT OR IGNORE INTO known_role (character_id, speaker_id) SELECT character_id, ? FROM known_role WHERE speaker_id = ?',
+    [keepId, mergeId]
   );
-  await db.execute("UPDATE credit SET speaker_id = ? WHERE speaker_id = ?", [
-    keepId,
-    mergeId,
-  ]);
-  await db.execute(
-    "UPDATE credit_override SET speaker_id = ? WHERE speaker_id = ?",
-    [keepId, mergeId],
-  );
-  await db.execute(
-    "INSERT OR IGNORE INTO known_role (character_id, speaker_id) SELECT character_id, ? FROM known_role WHERE speaker_id = ?",
-    [keepId, mergeId],
-  );
-  await db.execute("DELETE FROM known_role WHERE speaker_id = ?", [mergeId]);
-  await db.execute("DELETE FROM speaker WHERE id = ?", [mergeId]);
+  await db.execute('DELETE FROM known_role WHERE speaker_id = ?', [mergeId]);
+  await db.execute('DELETE FROM speaker WHERE id = ?', [mergeId]);
 }
 
 /**
  * Trennt einen Quell-Verweis als eigenen Sprecher ab (gleicher Name). Gescrapte Credits mit dieser URL
  * wandern mit, sofern kein Sprecher-Override sie festlegt; „kenne ich“ bleibt beim bisherigen Sprecher.
  */
-export async function splitSpeakerRef(
-  db: Db,
-  speakerRefId: number,
-): Promise<number> {
+export async function splitSpeakerRef(db: Db, speakerRefId: number): Promise<number> {
   const refs = await db.select<{ speaker_id: number; url: string }>(
-    "SELECT speaker_id, url FROM speaker_ref WHERE id = ?",
-    [speakerRefId],
+    'SELECT speaker_id, url FROM speaker_ref WHERE id = ?',
+    [speakerRefId]
   );
-  if (refs.length === 0)
-    throw new Error(`Sprecher-Verweis ${speakerRefId} nicht gefunden`);
+  if (refs.length === 0) throw new Error(`Sprecher-Verweis ${speakerRefId} nicht gefunden`);
   const ref = refs[0];
   const [old] = await db.select<{ name: string; norm_name: string }>(
-    "SELECT name, norm_name FROM speaker WHERE id = ?",
-    [ref.speaker_id],
+    'SELECT name, norm_name FROM speaker WHERE id = ?',
+    [ref.speaker_id]
   );
-  const newId = (
-    await db.execute("INSERT INTO speaker (name, norm_name) VALUES (?, ?)", [
-      old.name,
-      old.norm_name,
-    ])
-  ).lastInsertId;
-  await db.execute("UPDATE speaker_ref SET speaker_id = ? WHERE id = ?", [
-    newId,
-    speakerRefId,
-  ]);
+  const newId = (await db.execute('INSERT INTO speaker (name, norm_name) VALUES (?, ?)', [old.name, old.norm_name]))
+    .lastInsertId;
+  await db.execute('UPDATE speaker_ref SET speaker_id = ? WHERE id = ?', [newId, speakerRefId]);
 
-  const moved = await db.select<{ id: number }>(
-    "SELECT id FROM credit WHERE speaker_id = ? AND raw_speaker_url = ?",
-    [ref.speaker_id, ref.url],
-  );
+  const moved = await db.select<{ id: number }>('SELECT id FROM credit WHERE speaker_id = ? AND raw_speaker_url = ?', [
+    ref.speaker_id,
+    ref.url
+  ]);
   for (const c of moved) {
-    await db.execute("UPDATE credit SET speaker_id = ? WHERE id = ?", [
-      newId,
-      c.id,
-    ]);
+    await db.execute('UPDATE credit SET speaker_id = ? WHERE id = ?', [newId, c.id]);
     await applyOverride(db, c.id);
   }
   return newId;
