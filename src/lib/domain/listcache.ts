@@ -112,11 +112,14 @@ export async function fetchCollectionLists(
   for (const listId of listIds) {
     // Treffer der laufenden Liste in Ankunftsreihenfolge.
     const arrived: MetaHit[] = [];
+    // Größe der laufenden Liste in Einträgen (inkl. übersprungener), wie von listMembers gemeldet.
+    let listTotal = 0;
     let members: MetaHit[];
     try {
       members = await tvdb.listMembers(listId, (done, total, hit) => {
         // Nach einem Fehler laufen parallele Abfragen noch zu Ende – ihre Meldungen sind hinfällig.
         if (failed || !onProgress) return;
+        listTotal = total;
         if (hit) arrived.push(hit);
         const missing = [...doneMissing];
         collectMissing(arrived, local, new Set(doneSeen), missing);
@@ -127,7 +130,7 @@ export async function fetchCollectionLists(
       throw e;
     }
     collectMissing(members, local, doneSeen, doneMissing);
-    doneCount += members.length;
+    doneCount += listTotal;
     results.push({ listId, members });
   }
   return results;

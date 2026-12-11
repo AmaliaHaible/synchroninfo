@@ -203,6 +203,33 @@ describe('fetchCollectionLists', () => {
     expect(calls).toEqual([['2'], ['2', '1'], ['1', '2', '3']]);
   });
 
+  it('counts progress in list entries even when some are skipped', async () => {
+    const db = await createTestDb();
+    const cid = await setupCollection(db, '20', '30');
+    const tvdb = fakeTvdb({
+      async listMembers(listId, onProgress) {
+        if (listId === '20') {
+          onProgress?.(1, 3, hit('1'));
+          onProgress?.(2, 3, null);
+          onProgress?.(3, 3, null);
+          return [hit('1')];
+        }
+        onProgress?.(1, 2, hit('2'));
+        onProgress?.(2, 2, hit('3'));
+        return [hit('2'), hit('3')];
+      }
+    });
+    const calls: [number, number][] = [];
+    await fetchCollectionLists(db, tvdb, cid, (p) => calls.push([p.done, p.total]));
+    expect(calls).toEqual([
+      [1, 3],
+      [2, 3],
+      [3, 3],
+      [4, 5],
+      [5, 5]
+    ]);
+  });
+
   it('ignores progress that arrives after a failure', async () => {
     const db = await createTestDb();
     const cid = await setupCollection(db, '20');
