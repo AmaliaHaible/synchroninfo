@@ -99,6 +99,8 @@ export interface CastRow {
   known: boolean;
   creditIds: number[];
   manualCreditId: number | null;
+  /** Roher Quellname des Sprechers, wenn ein Credit der Zeile einen Sprecher-Override hat, sonst null. */
+  correctedFrom: string | null;
 }
 
 export interface CollectionView {

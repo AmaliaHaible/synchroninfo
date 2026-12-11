@@ -22,6 +22,7 @@ import {
   setReleaseDate,
   setRowHidden,
   setRowMain,
+  setRowSpeaker,
   setSeen,
   setWorkCollection,
   splitSpeakerRef
@@ -696,6 +697,98 @@ describe('row actions', () => {
     await importMapping(db, adapters, ani);
     expect(await db.select('SELECT source FROM credit_override')).toEqual([{ source: 'synchronkartei' }]);
     expect((await getWorkView(db, workId))!.rows.map((r) => r.isMain)).toEqual([true]);
+  });
+});
+
+describe('setRowSpeaker', () => {
+  async function mergedWork() {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      [URL1]: page([credit('Ernest', 'Alexander Merbeth', 1), credit('Flora', 'Gabrielle Pietermann', 2)]),
+      [ANI_URL]: page([aniCredit('Ernest', 'Alexander MERBETH', 1), aniCredit('Flora', 'Gabrielle Pietermann', 2)])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    expect((await importMapping(db, adapters, ani)).error).toBeNull();
+    return { db, adapters, workId };
+  }
+  const rowOf = async (db: Db, workId: number, role: string) =>
+    (await getWorkView(db, workId))!.rows.find((r) => r.characterName === role)!;
+
+  it('corrects a merged row to an existing speaker and survives refresh', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    const target = await speakerId(db, 'Gabrielle Pietermann');
+    let row = await rowOf(db, workId, 'Ernest');
+    expect(row.correctedFrom).toBeNull();
+    await setRowSpeaker(db, row.creditIds, { id: target });
+
+    // Ein Override je Rohtupel (Quelle), nicht je Credit.
+    expect(await db.select('SELECT source, speaker_id FROM credit_override ORDER BY source')).toEqual([
+      { source: 'anisearch', speaker_id: target },
+      { source: 'synchronkartei', speaker_id: target }
+    ]);
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row).toMatchObject({ speakerId: target, speakerName: 'Gabrielle Pietermann', correctedFrom: 'Alexander Merbeth' });
+    expect(row.sources).toEqual(['synchronkartei', 'anisearch']);
+
+    await refreshWork(db, adapters, workId);
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row).toMatchObject({ speakerId: target, speakerName: 'Gabrielle Pietermann', correctedFrom: 'Alexander Merbeth' });
+    // Die Flora-Zeile bleibt unkorrigiert.
+    expect((await rowOf(db, workId, 'Flora')).correctedFrom).toBeNull();
+  });
+
+  it('{name} creates or reuses a speaker', async () => {
+    const { db, workId } = await mergedWork();
+    let row = await rowOf(db, workId, 'Ernest');
+    await setRowSpeaker(db, row.creditIds, { name: '  Neuer Name ' });
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row.speakerName).toBe('Neuer Name');
+    expect(row.correctedFrom).toBe('Alexander Merbeth');
+    // Der ursprüngliche Sprecher hängt nirgends mehr und wird aufgeräumt; der neue bleibt (Override-Referenz).
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Alexander Merbeth'])).toEqual([]);
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Neuer Name'])).toHaveLength(1);
+
+    // Wiederverwendung eines vorhandenen Sprechers über den Namen.
+    const flora = await rowOf(db, workId, 'Flora');
+    await setRowSpeaker(db, flora.creditIds, { name: 'neuer name' });
+    expect((await rowOf(db, workId, 'Flora')).speakerName).toBe('Neuer Name');
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Neuer Name'])).toHaveLength(1);
+  });
+
+  it('null restores the source speaker', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    let row = await rowOf(db, workId, 'Ernest');
+    await setRowSpeaker(db, row.creditIds, { name: 'Neuer Name' });
+    row = await rowOf(db, workId, 'Ernest');
+    await setRowSpeaker(db, row.creditIds, null);
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row).toMatchObject({ speakerName: 'Alexander Merbeth', correctedFrom: null });
+    expect(await db.select('SELECT id FROM credit_override')).toEqual([]);
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Neuer Name'])).toEqual([]);
+    await refreshWork(db, adapters, workId);
+    expect((await rowOf(db, workId, 'Ernest')).speakerName).toBe('Alexander Merbeth');
+  });
+
+  it('blank name throws without writes', async () => {
+    const { db, workId } = await mergedWork();
+    const row = await rowOf(db, workId, 'Ernest');
+    const before = await db.select('SELECT id FROM speaker ORDER BY id');
+    await expect(setRowSpeaker(db, row.creditIds, { name: '   ' })).rejects.toThrow();
+    expect(await db.select('SELECT id FROM credit_override')).toEqual([]);
+    expect(await db.select('SELECT id FROM speaker ORDER BY id')).toEqual(before);
+    expect((await rowOf(db, workId, 'Ernest')).speakerName).toBe('Alexander Merbeth');
+  });
+
+  it('updates manual credits directly', async () => {
+    const { db, workId } = await mergedWork();
+    await addManualCredit(db, workId, 'Ernest', 'Alexander Merbeth', false);
+    const row = await rowOf(db, workId, 'Ernest');
+    expect(row.manualCreditId).not.toBeNull();
+    await setRowSpeaker(db, row.creditIds, { name: 'Neuer Name' });
+    const view = (await getWorkView(db, workId))!;
+    expect(view.rows.filter((r) => r.characterName === 'Ernest').map((r) => r.speakerName)).toEqual(['Neuer Name']);
+    expect(view.credits.filter((c) => c.manual).map((c) => c.speakerName)).toEqual(['Neuer Name']);
   });
 });
 

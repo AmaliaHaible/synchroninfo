@@ -498,13 +498,35 @@ export async function setRowMain(db: Db, creditIds: number[], isMain: boolean | 
 }
 
 /**
+ * Korrigiert den Sprecher einer Besetzungszeile: {id} = vorhandener Sprecher, {name} = Sprecher per Name
+ * finden oder anlegen (leer → Fehler vor jedem Schreiben); null stellt den Sprecher der Quelle wieder her.
+ */
+export async function setRowSpeaker(
+  db: Db,
+  creditIds: number[],
+  speaker: { id: number } | { name: string } | null
+): Promise<void> {
+  let speakerId: number | null = null;
+  if (speaker != null && 'id' in speaker) {
+    const found = await db.select<{ id: number }>('SELECT id FROM speaker WHERE id = ?', [speaker.id]);
+    if (found.length === 0) throw new Error(`Sprecher ${speaker.id} nicht gefunden`);
+    speakerId = speaker.id;
+  } else if (speaker != null) {
+    const name = speaker.name.trim();
+    if (name === '') throw new Error('Sprechername darf nicht leer sein');
+    speakerId = await resolveSpeaker(db, name, null, 'manual');
+  }
+  await setRowOverride(db, creditIds, { speakerId });
+}
+
+/**
  * Wendet einen Override auf jeden Credit einer Zeile an – je Rohtupel (Werk, Quelle, Rolle, Sprecher) genau
  * einmal, da setCreditOverride ohnehin alle Credits dieses Tupels erfasst. Manuelle Credits einzeln.
  */
 async function setRowOverride(
   db: Db,
   creditIds: number[],
-  o: { hidden?: boolean | null; isMain?: boolean | null }
+  o: { hidden?: boolean | null; isMain?: boolean | null; speakerId?: number | null }
 ): Promise<void> {
   const seen = new Set<string>();
   for (const id of creditIds) {

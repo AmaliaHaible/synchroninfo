@@ -263,9 +263,11 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
     source: SourceId | null;
     version_label: string | null;
     known: number;
+    raw_role: string;
+    raw_speaker: string;
   }>(
     `SELECT c.id, c.character_id, ch.name AS character_name, c.speaker_id, s.name AS speaker_name,
-       c.is_main, c.hidden, c.mapping_id, m.source, m.version_label,
+       c.is_main, c.hidden, c.mapping_id, m.source, m.version_label, c.raw_role, c.raw_speaker,
        EXISTS (SELECT 1 FROM known_role k WHERE k.character_id = c.character_id AND k.speaker_id = c.speaker_id) AS known
      FROM credit c
      JOIN character ch ON ch.id = c.character_id
@@ -275,6 +277,18 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
      ORDER BY c.is_main DESC, c.position, c.id`,
     [workId]
   );
+
+  // Credits, deren Sprecher per Override korrigiert wurde (Schlüssel wie in credit_override).
+  const speakerOverrides = await db.select<{ source: string; role_norm: string; speaker_norm: string }>(
+    'SELECT source, role_norm, speaker_norm FROM credit_override WHERE work_id = ? AND speaker_id IS NOT NULL',
+    [workId]
+  );
+  const overridden = new Set(speakerOverrides.map((o) => JSON.stringify([o.source, o.role_norm, o.speaker_norm])));
+  const correctedFrom = new Map<number, string>();
+  for (const c of credits) {
+    if (c.source != null && overridden.has(JSON.stringify([c.source, normName(c.raw_role), normName(c.raw_speaker)])))
+      correctedFrom.set(c.id, c.raw_speaker);
+  }
 
   return {
     work,
@@ -301,7 +315,7 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
       versionLabel: c.version_label,
       known: Number(c.known) === 1
     })),
-    rows: castRows(credits),
+    rows: castRows(credits, correctedFrom),
     versionCount: mappings.filter((m) => m.source === 'synchronkartei').length
   };
 }
@@ -326,7 +340,8 @@ function castRows(
     source: SourceId | null;
     version_label: string | null;
     known: number;
-  }[]
+  }[],
+  correctedFrom: Map<number, string>
 ): CastRow[] {
   const rows = new Map<string, CastRow>();
   for (const c of credits) {
@@ -346,7 +361,8 @@ function castRows(
         hidden,
         known: Number(c.known) === 1,
         creditIds: [],
-        manualCreditId: null
+        manualCreditId: null,
+        correctedFrom: null
       };
       rows.set(key, row);
     }
@@ -357,6 +373,7 @@ function castRows(
     if (c.is_main === 1) row.isMain = true;
     if (c.mapping_id == null && row.manualCreditId == null) row.manualCreditId = c.id;
     row.creditIds.push(c.id);
+    if (row.correctedFrom == null) row.correctedFrom = correctedFrom.get(c.id) ?? null;
   }
   for (const row of rows.values()) {
     row.sources.sort((a, b) => ROW_SOURCE_ORDER.indexOf(a) - ROW_SOURCE_ORDER.indexOf(b));
