@@ -237,11 +237,12 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
     id: number;
     source: SourceId;
     url: string;
+    title: string | null;
     version_label: string | null;
     last_fetched_at: string | null;
     last_error: string | null;
   }>(
-    'SELECT id, source, url, version_label, last_fetched_at, last_error FROM source_mapping WHERE work_id = ? ORDER BY id',
+    'SELECT id, source, url, title, version_label, last_fetched_at, last_error FROM source_mapping WHERE work_id = ? ORDER BY id',
     [workId]
   );
 
@@ -276,6 +277,7 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
       id: m.id,
       source: m.source,
       url: m.url,
+      title: m.title,
       versionLabel: m.version_label,
       lastFetchedAt: m.last_fetched_at,
       lastError: m.last_error

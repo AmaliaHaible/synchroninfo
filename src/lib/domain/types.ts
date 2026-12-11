@@ -60,6 +60,7 @@ export interface WorkView {
     id: number;
     source: SourceId;
     url: string;
+    title: string | null;
     versionLabel: string | null;
     lastFetchedAt: string | null;
     lastError: string | null;

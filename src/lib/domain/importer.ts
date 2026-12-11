@@ -19,6 +19,7 @@ interface MappingRow {
   source: SourceId;
   url: string;
   collection_id: number | null;
+  work_type: string;
 }
 
 export const EMPTY_IMPORT_ERROR = 'Keine Besetzung gefunden – Seitenstruktur geändert?';
@@ -41,7 +42,7 @@ async function fail(db: Db, mappingId: number, error: string): Promise<ImportRes
  */
 export async function importMapping(db: Db, adapters: Adapters, mappingId: number): Promise<ImportResult> {
   const rows = await db.select<MappingRow>(
-    `SELECT m.id, m.work_id, m.source, m.url, w.collection_id
+    `SELECT m.id, m.work_id, m.source, m.url, w.collection_id, w.type AS work_type
      FROM source_mapping m JOIN work w ON w.id = m.work_id WHERE m.id = ?`,
     [mappingId]
   );
@@ -104,9 +105,10 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
     await db.execute('DELETE FROM credit WHERE mapping_id = ? AND import_gen <> ?', [mappingId, gen]);
     oldDeleted = true;
     await db.execute(
-      'UPDATE source_mapping SET version_label = ?, last_fetched_at = ?, last_error = NULL WHERE id = ?',
-      [page.versionLabel, new Date().toISOString(), mappingId]
+      'UPDATE source_mapping SET version_label = ?, title = ?, last_fetched_at = ?, last_error = NULL WHERE id = ?',
+      [page.versionLabel, page.title, new Date().toISOString(), mappingId]
     );
+    if (mapping.work_type === 'spiel') await fillGameFields(db, mapping.work_id, page);
     await cleanupOrphans(db);
     return { mappingId, credits: page.credits.length, error: null };
   } catch (e) {
@@ -121,6 +123,23 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
     } catch {
       return { mappingId, credits: 0, error };
     }
+  }
+}
+
+/** Spielestimmen-Metadaten füllen nur leere Werkfelder; vom Nutzer Gesetztes bleibt unberührt. */
+async function fillGameFields(db: Db, workId: number, page: SourceWorkPage): Promise<void> {
+  if (page.year != null) await db.execute('UPDATE work SET year = ? WHERE id = ? AND year IS NULL', [page.year, workId]);
+  if (page.releaseDate) {
+    await db.execute('UPDATE work SET release_date = ? WHERE id = ? AND release_date IS NULL', [
+      page.releaseDate,
+      workId
+    ]);
+  }
+  if (page.originalTitle) {
+    await db.execute('UPDATE work SET original_title = ? WHERE id = ? AND original_title IS NULL', [
+      page.originalTitle,
+      workId
+    ]);
   }
 }
 

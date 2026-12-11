@@ -22,6 +22,9 @@ export interface SourceCredit {
 export interface SourceWorkPage {
   title: string;
   year: number | null;
+  /** Originaltitel, ISO-Erscheinungsdatum (YYYY-MM-DD) – von Spielestimmen geliefert. */
+  originalTitle?: string | null;
+  releaseDate?: string | null;
   versionLabel: string | null;
   credits: SourceCredit[];
 }

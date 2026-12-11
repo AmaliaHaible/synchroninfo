@@ -43,12 +43,18 @@ describe('schema', () => {
     expect(cols.map((c) => c.name)).toContain('release_date');
   });
 
+  it('migration 4 adds source_mapping.title', async () => {
+    const db = await createTestDb();
+    const cols = await db.select<{ name: string }>('PRAGMA table_info(source_mapping)');
+    expect(cols.map((c) => c.name)).toContain('title');
+  });
+
   it('migrate is idempotent', async () => {
     const db = await createTestDb();
     await expect(migrate(db)).resolves.toBeUndefined();
     await expect(migrate(db)).resolves.toBeUndefined();
     const rows = await db.select<{ user_version: number }>('PRAGMA user_version');
-    expect(rows[0].user_version).toBe(3);
+    expect(rows[0].user_version).toBe(4);
   });
 
   it('execute returns lastInsertId', async () => {

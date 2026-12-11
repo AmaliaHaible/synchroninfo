@@ -52,7 +52,8 @@ const MIGRATIONS: string[][] = [
       external_id TEXT NOT NULL, title TEXT NOT NULL, original_title TEXT, year INTEGER,
       image_url TEXT, release_date TEXT, position INTEGER NOT NULL,
       PRIMARY KEY (list_id, kind, external_id))`
-  ]
+  ],
+  [`ALTER TABLE source_mapping ADD COLUMN title TEXT`]
 ];
 
 /** Bringt die Datenbank auf den aktuellen Schemastand; idempotent. */
