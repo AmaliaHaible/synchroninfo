@@ -5,6 +5,7 @@ import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/t
 import {
   addManualCredit,
   addMapping,
+  addMappingChecked,
   createCollection,
   createWork,
   deleteManualCredit,
@@ -640,5 +641,88 @@ describe('mappings and deletion', () => {
     expect((await credits(db, b)).map((r) => [r.role, r.character_id, r.speaker_id])).toEqual([
       ['Professor Layton', ch, s]
     ]);
+  });
+});
+
+describe('addMappingChecked', () => {
+  function stub(id: SourceAdapter['id'], kinds: SourceAdapter['kinds']): SourceAdapter {
+    return {
+      id,
+      kinds,
+      search: async () => [],
+      fetchWork: async () => page([])
+    };
+  }
+
+  function checkedAdapters(anisearchKind: 'film' | 'serie') {
+    const infoCalls: string[] = [];
+    const anisearch = {
+      ...stub('anisearch', ['film', 'serie']),
+      related: async () => [],
+      fetchWorkInfo: async (url: string) => {
+        infoCalls.push(url);
+        return { ...page([]), kind: anisearchKind, anisearchId: '5316' };
+      }
+    };
+    return {
+      adapters: {
+        synchronkartei: stub('synchronkartei', ['film', 'serie']),
+        spielestimmen: stub('spielestimmen', ['spiel']),
+        anisearch
+      },
+      infoCalls
+    };
+  }
+
+  it('rejects spielestimmen URL on a film', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'Film' });
+    const { adapters } = checkedAdapters('film');
+    const r = await addMappingChecked(db, adapters, workId, 'https://spielestimmen.de/spiele/professor-layton/');
+    expect(r).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
+  it('rejects anisearch film on a serie', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'serie', title: 'Serie' });
+    const { adapters, infoCalls } = checkedAdapters('film');
+    const r = await addMappingChecked(db, adapters, workId, 'https://www.anisearch.de/anime/5316,professor-layton');
+    expect(r).toHaveProperty('error');
+    expect(infoCalls).toEqual(['https://www.anisearch.de/anime/5316']);
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
+  it('rejects a synchronkartei serie URL on a film and invalid input', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'Film' });
+    const { adapters } = checkedAdapters('film');
+    expect(await addMappingChecked(db, adapters, workId, 'https://www.synchronkartei.de/serie/1')).toHaveProperty('error');
+    expect(await addMappingChecked(db, adapters, workId, 'kein link')).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
+  it('accepts matching kinds and rejects a duplicate URL', async () => {
+    const db = await createTestDb();
+    const film = await createWork(db, { type: 'film', title: 'Film' });
+    const game = await createWork(db, { type: 'spiel', title: 'Spiel' });
+    const { adapters, infoCalls } = checkedAdapters('film');
+
+    const a = await addMappingChecked(db, adapters, film, 'https://www.anisearch.de/anime/5316');
+    const s = await addMappingChecked(db, adapters, film, URL1);
+    const g = await addMappingChecked(db, adapters, game, 'https://spielestimmen.de/spiele/professor-layton/');
+    expect(a).toHaveProperty('mappingId');
+    expect(s).toHaveProperty('mappingId');
+    expect(g).toHaveProperty('mappingId');
+    expect(infoCalls).toHaveLength(1);
+    expect(await db.select('SELECT work_id, source, url FROM source_mapping ORDER BY id')).toEqual([
+      { work_id: film, source: 'anisearch', url: 'https://www.anisearch.de/anime/5316' },
+      { work_id: film, source: 'synchronkartei', url: URL1 },
+      { work_id: game, source: 'spielestimmen', url: 'https://spielestimmen.de/spiele/professor-layton/' }
+    ]);
+
+    const dup = await addMappingChecked(db, adapters, film, `${URL1}/`);
+    expect(dup).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toHaveLength(3);
   });
 });

@@ -9,6 +9,8 @@ import {
 } from '$lib/domain/matching';
 import { createCollection, createWork } from '$lib/domain/works';
 import type { MetaHit, MetaList, TvdbClient } from '$lib/meta/tvdb';
+import type { Wikidata } from '$lib/meta/wikidata';
+import type { AnisearchAdapter } from '$lib/sources/anisearch';
 import { parseSearch } from '$lib/sources/synchronkartei';
 import type { SourceAdapter, SourceCandidate } from '$lib/sources/types';
 import { createTestDb } from '../helpers/test-db';
@@ -94,6 +96,35 @@ function fakeTvdb(over: Partial<TvdbClient> = {}): TvdbClient {
     ...over
   };
 }
+
+function fakeExtra(anisearchId: string | null) {
+  const lookups: { tvdbKind: string; tvdbId: string }[] = [];
+  const wikidata: Wikidata = {
+    async anisearchIdFor(tvdbKind, tvdbId) {
+      lookups.push({ tvdbKind, tvdbId });
+      return anisearchId;
+    }
+  };
+  const anisearch = {
+    id: 'anisearch',
+    kinds: ['film', 'serie'],
+    async search() {
+      throw new Error('aniSearch search must never be called');
+    },
+    async fetchWork() {
+      throw new Error('unused');
+    },
+    async fetchWorkInfo(url: string) {
+      return { title: 'Professor Layton und die ewige Diva', year: 2009, versionLabel: null, credits: [], kind: 'film', anisearchId: url.split('/').pop() };
+    },
+    async related() {
+      return [];
+    }
+  } as unknown as AnisearchAdapter;
+  return { extra: { wikidata, anisearch }, lookups };
+}
+
+const noAnisearch = fakeExtra(null).extra;
 
 describe('findSourceCandidates', () => {
   it('autopicks exact title and year', async () => {
@@ -253,7 +284,7 @@ describe('prepareAdd', () => {
         return [list('10', 'Anderes'), list('20', 'MCU'), list('30', 'Inoffiziell', false)];
       }
     });
-    const plan = await prepareAdd(db, tvdb, [fakeAdapter(ironManCands)], hit('100'));
+    const plan = await prepareAdd(db, tvdb, [fakeAdapter(ironManCands)], hit('100'), noAnisearch);
     expect(plan.collectionOptions.map((l) => l.externalId)).toEqual(['10', '20']);
     expect(plan.listsError).toBeNull();
     expect(plan.existingCollectionId).toBe(cid);
@@ -267,7 +298,7 @@ describe('prepareAdd', () => {
         throw new Error('tvdb down');
       }
     });
-    const plan = await prepareAdd(db, tvdb, [fakeAdapter(ironManCands)], hit('100'));
+    const plan = await prepareAdd(db, tvdb, [fakeAdapter(ironManCands)], hit('100'), noAnisearch);
     expect(plan.collectionOptions).toEqual([]);
     expect(plan.listsError).toBe('tvdb down');
     expect(plan.existingCollectionId).toBeNull();
@@ -281,16 +312,32 @@ describe('prepareAdd', () => {
       id: 'spielestimmen',
       kinds: ['spiel']
     };
-    const plan = await prepareAdd(db, fakeTvdb(), [fakeAdapter([], { fail: true }), spiele], hit('100'));
+    const plan = await prepareAdd(db, fakeTvdb(), [fakeAdapter([], { fail: true }), spiele], hit('100'), noAnisearch);
     expect(plan.matches).toEqual([
       {
         source: 'synchronkartei',
         candidates: [],
         autoPicked: [],
         error: 'offline'
-      }
+      },
+      { source: 'anisearch', candidates: [], autoPicked: [], error: null }
     ]);
     expect(plan.existingCollectionId).toBeNull();
+  });
+});
+
+describe('prepareAdd (aniSearch)', () => {
+  it('prepareAdd includes anisearch match', async () => {
+    const db = await createTestDb();
+    const { extra, lookups } = fakeExtra('5316');
+    // Ein registrierter aniSearch-Adapter wird nicht durchsucht (search würde werfen).
+    const plan = await prepareAdd(db, fakeTvdb(), [fakeAdapter(ironManCands), extra.anisearch], hit('100'), extra);
+    expect(lookups).toEqual([{ tvdbKind: 'movie', tvdbId: '100' }]);
+    expect(plan.matches.map((m) => m.source)).toEqual(['synchronkartei', 'anisearch']);
+    const ani = plan.matches[1];
+    expect(ani.error).toBeNull();
+    expect(ani.autoPicked.map((c) => c.url)).toEqual(['https://www.anisearch.de/anime/5316']);
+    expect(ani.candidates).toEqual(ani.autoPicked);
   });
 });
 

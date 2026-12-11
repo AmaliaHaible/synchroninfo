@@ -234,9 +234,9 @@
     existingWorkId = null;
 
     try {
-      const { db, tvdb, adapterList } = await getServices();
+      const { db, tvdb, adapterList, adapters, wikidata } = await getServices();
       const [loadedPlan, cols] = await Promise.all([
-        prepareAdd(db, tvdb, adapterList, hit),
+        prepareAdd(db, tvdb, adapterList, hit, { wikidata, anisearch: adapters.anisearch }),
         listCollections(db)
       ]);
       if (seq !== prepareSeq) return;

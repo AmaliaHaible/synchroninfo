@@ -1,5 +1,8 @@
 import type { Db } from '$lib/db/db';
-import type { SourceId, WorkKind } from '$lib/sources/types';
+import { errorMessage } from '$lib/errors';
+import type { AnisearchAdapter } from '$lib/sources/anisearch';
+import type { SourceAdapter, SourceId, WorkKind } from '$lib/sources/types';
+import { parseSourceUrl, sourceLabel, workKindLabel } from '$lib/sources/urls';
 import { normName, searchText } from '$lib/text/normalize';
 import { applyOverride, cleanupOrphans, overrideKey } from './importer';
 import { reassignScope, resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
@@ -95,6 +98,48 @@ export async function addMapping(
     versionLabel
   ]);
   return r.lastInsertId;
+}
+
+/**
+ * Prüft eine vom Nutzer eingegebene Quell-URL gegen das Werk (Quelle unterstützt die Art, aniSearch-Art passt,
+ * URL noch nicht zugeordnet) und legt dann die Zuordnung an. Importieren bleibt Sache des Aufrufers.
+ */
+export async function addMappingChecked(
+  db: Db,
+  adapters: Partial<Record<SourceId, SourceAdapter>> & { anisearch?: AnisearchAdapter },
+  workId: number,
+  input: string
+): Promise<{ mappingId: number } | { error: string }> {
+  const parsed = parseSourceUrl(input);
+  if (!parsed.ok) return { error: parsed.error };
+  const rows = await db.select<{ type: WorkKind }>('SELECT type FROM work WHERE id = ?', [workId]);
+  if (rows.length === 0) return { error: `Werk ${workId} nicht gefunden` };
+  const workType = rows[0].type;
+
+  const adapter = adapters[parsed.source];
+  if (!adapter) return { error: `Keine Quelle „${sourceLabel(parsed.source)}“ verfügbar` };
+  const mismatch = (kind: WorkKind) =>
+    `Art passt nicht: ${sourceLabel(parsed.source)}-Eintrag „${workKindLabel(kind)}“, Werk „${workKindLabel(workType)}“.`;
+  if (!adapter.kinds.includes(workType)) {
+    return { error: `${sourceLabel(parsed.source)} passt nicht zur Art „${workKindLabel(workType)}“.` };
+  }
+  if (parsed.kind != null && parsed.kind !== workType) return { error: mismatch(parsed.kind) };
+
+  const dup = await db.select('SELECT id FROM source_mapping WHERE work_id = ? AND url = ?', [workId, parsed.url]);
+  if (dup.length > 0) return { error: 'Diese URL ist dem Werk bereits zugeordnet.' };
+
+  if (parsed.source === 'anisearch') {
+    const anisearch = adapters.anisearch;
+    if (!anisearch) return { error: 'Keine Quelle „aniSearch“ verfügbar' };
+    try {
+      const info = await anisearch.fetchWorkInfo(parsed.url);
+      if (info.kind !== workType) return { error: mismatch(info.kind) };
+    } catch (e) {
+      return { error: errorMessage(e) };
+    }
+  }
+
+  return { mappingId: await addMapping(db, workId, parsed.source, parsed.url) };
 }
 
 /** Entfernt eine Zuordnung samt ihrer gescrapten Credits; „meine Fassung“ wird ggf. zurückgesetzt. */

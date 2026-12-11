@@ -1,8 +1,11 @@
 import type { Db } from '$lib/db/db';
 import type { MetaHit, MetaList, TvdbClient } from '$lib/meta/tvdb';
+import type { Wikidata } from '$lib/meta/wikidata';
+import type { AnisearchAdapter } from '$lib/sources/anisearch';
 import type { SourceAdapter, SourceCandidate, SourceId, WorkKind } from '$lib/sources/types';
 import { errorMessage } from '$lib/errors';
 import { normTitle } from '$lib/text/normalize';
+import { findAnisearchCandidates } from './anisearch-match';
 import { importMapping, type ImportResult } from './importer';
 import { addMapping, createCollection, createWork, findCollectionByRef, setWorkCollection } from './works';
 
@@ -36,7 +39,7 @@ export class WorkExistsError extends Error {
   }
 }
 
-function kindOf(hit: MetaHit): WorkKind {
+function kindOf(hit: MetaHit): 'film' | 'serie' {
   return hit.kind === 'movie' ? 'film' : 'serie';
 }
 
@@ -89,11 +92,23 @@ export async function findSourceCandidates(
   return { source: adapter.id, candidates, autoPicked, error: null };
 }
 
-export async function prepareAdd(db: Db, tvdb: TvdbClient, adapters: SourceAdapter[], hit: MetaHit): Promise<AddPlan> {
+export interface AnisearchLookup {
+  wikidata: Wikidata;
+  anisearch: AnisearchAdapter;
+}
+
+export async function prepareAdd(
+  db: Db,
+  tvdb: TvdbClient,
+  adapters: SourceAdapter[],
+  hit: MetaHit,
+  extra: AnisearchLookup
+): Promise<AddPlan> {
   const kind = kindOf(hit);
   const matches: MatchResult[] = [];
   for (const adapter of adapters) {
-    if (!adapter.kinds.includes(kind)) continue;
+    // aniSearch wird nie durchsucht (Bot-Schutz), sondern über Wikidata gefunden.
+    if (adapter.id === 'anisearch' || !adapter.kinds.includes(kind)) continue;
     matches.push(
       await findSourceCandidates(adapter, {
         title: hit.title,
@@ -103,6 +118,13 @@ export async function prepareAdd(db: Db, tvdb: TvdbClient, adapters: SourceAdapt
       })
     );
   }
+  matches.push(
+    await findAnisearchCandidates(extra.wikidata, extra.anisearch, {
+      kind,
+      tvdbKind: hit.kind,
+      tvdbId: hit.externalId
+    })
+  );
 
   let collectionOptions: MetaList[] = [];
   let listsError: string | null = null;
@@ -120,6 +142,38 @@ export async function prepareAdd(db: Db, tvdb: TvdbClient, adapters: SourceAdapt
   return { hit, matches, collectionOptions, listsError, existingCollectionId };
 }
 
+/** Vor dem Schreiben aufrufen, damit bei leerem Kollektionsnamen nichts entsteht. */
+export function assertCollectionChoice(collection: AddChoice['collection']): void {
+  if (collection && 'newName' in collection && collection.newName.trim() === '') {
+    throw new Error('Kollektionsname fehlt');
+  }
+}
+
+/** Ordnet das Werk der gewählten (bestehenden, TVDB-basierten oder neuen) Kollektion zu. */
+export async function applyCollectionChoice(
+  db: Db,
+  workId: number,
+  collection: AddChoice['collection']
+): Promise<void> {
+  if (!collection) return;
+  let collectionId: number;
+  if ('existingId' in collection) {
+    collectionId = collection.existingId;
+  } else if ('tvdbList' in collection) {
+    const list = collection.tvdbList;
+    collectionId =
+      (await findCollectionByRef(db, 'tvdb', list.externalId)) ??
+      (await createCollection(db, list.name, {
+        provider: 'tvdb',
+        externalId: list.externalId,
+        name: list.name
+      }));
+  } else {
+    collectionId = await createCollection(db, collection.newName.trim());
+  }
+  await setWorkCollection(db, workId, collectionId);
+}
+
 export async function commitAdd(
   db: Db,
   adapters: Partial<Record<SourceId, SourceAdapter>>,
@@ -131,10 +185,7 @@ export async function commitAdd(
     hit.kind
   ]);
   if (dup.length > 0) throw new WorkExistsError(dup[0].id);
-  // Vor dem Schreiben prüfen, damit bei leerem Namen nichts entsteht.
-  if (choice.collection && 'newName' in choice.collection && choice.collection.newName.trim() === '') {
-    throw new Error('Kollektionsname fehlt');
-  }
+  assertCollectionChoice(choice.collection);
 
   const workId = await createWork(db, {
     type: kindOf(hit),
@@ -149,24 +200,7 @@ export async function commitAdd(
   });
 
   // Kollektion zuerst, damit Rollen beim Import direkt im richtigen Scope landen.
-  if (choice.collection) {
-    let collectionId: number;
-    if ('existingId' in choice.collection) {
-      collectionId = choice.collection.existingId;
-    } else if ('tvdbList' in choice.collection) {
-      const list = choice.collection.tvdbList;
-      collectionId =
-        (await findCollectionByRef(db, 'tvdb', list.externalId)) ??
-        (await createCollection(db, list.name, {
-          provider: 'tvdb',
-          externalId: list.externalId,
-          name: list.name
-        }));
-    } else {
-      collectionId = await createCollection(db, choice.collection.newName.trim());
-    }
-    await setWorkCollection(db, workId, collectionId);
-  }
+  await applyCollectionChoice(db, workId, choice.collection);
 
   const mappingIds: number[] = [];
   for (const m of choice.mappings) mappingIds.push(await addMapping(db, workId, m.source, m.url, m.versionLabel));
