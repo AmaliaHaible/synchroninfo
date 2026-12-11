@@ -38,7 +38,9 @@ function absUrl(href: string): string {
 }
 
 export function parseSearchJson(json: unknown): SourceCandidate[] {
-  if (!Array.isArray(json)) return [];
+  if (!Array.isArray(json)) {
+    throw new PageStructureError('Spielestimmen: unerwartete Suchantwort (kein Array)');
+  }
   const out: SourceCandidate[] = [];
   for (const item of json as Record<string, unknown>[]) {
     const link = item?.link;
@@ -63,7 +65,13 @@ function parseReleaseDate(text: string): { year: number | null; releaseDate: str
   if (full) {
     const month = MONTHS[full[2].toLowerCase()];
     const day = Number(full[1]);
-    if (month && day >= 1 && day <= 31) {
+    const t = month ? new Date(Date.UTC(Number(full[3]), month - 1, day)) : null;
+    if (
+      t &&
+      t.getUTCFullYear() === Number(full[3]) &&
+      t.getUTCMonth() === month - 1 &&
+      t.getUTCDate() === day
+    ) {
       const iso = `${full[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       return { year: Number(full[3]), releaseDate: iso };
     }
@@ -85,15 +93,19 @@ export function parseGamePage(html: string): SourceWorkPage {
   for (const c of containers) scopes.add(c.closest('.elementor-widget-shortcode') ?? c);
 
   const credits: SourceCredit[] = [];
+  let sections = 0;
   for (const scope of scopes) {
     for (const h of scope.querySelectorAll('h2, h3')) {
       const heading = collapse(h.textContent ?? '');
       if (h.tagName === 'H2') {
         const isMain = heading === 'Hauptrollen' ? true : heading === 'Nebenrollen' ? false : null;
         if (isMain === null) continue;
+        sections++;
         let el = h.nextElementSibling;
         while (el && el.tagName !== 'TABLE' && el.tagName !== 'H2') el = el.nextElementSibling;
-        if (!el || el.tagName !== 'TABLE') continue;
+        if (!el || el.tagName !== 'TABLE') {
+          throw new PageStructureError(`Spielestimmen: Tabelle zu „${heading}“ fehlt`);
+        }
         for (const tr of el.querySelectorAll('tbody tr')) {
           const tds = tr.querySelectorAll('td');
           if (tds.length < 2) continue;
@@ -111,12 +123,15 @@ export function parseGamePage(html: string): SourceWorkPage {
           });
         }
       } else if (heading === 'Weitere Rollen') {
+        sections++;
         let el = h.nextElementSibling;
         while (el && !(el.tagName === 'DIV' && el.classList.contains('list'))) {
           if (el.tagName === 'H2' || el.tagName === 'H3') break;
           el = el.nextElementSibling;
         }
-        if (!el || !el.classList.contains('list')) continue;
+        if (!el || !el.classList.contains('list')) {
+          throw new PageStructureError('Spielestimmen: Liste zu „Weitere Rollen“ fehlt');
+        }
         for (const a of el.querySelectorAll('a[href*="/personen/"]')) {
           const speakerName = collapse(a.textContent ?? '');
           if (!speakerName) continue;
@@ -131,6 +146,10 @@ export function parseGamePage(html: string): SourceWorkPage {
         }
       }
     }
+  }
+
+  if (sections === 0) {
+    throw new PageStructureError('Spielestimmen: keine Rollenüberschrift erkannt');
   }
 
   let year: number | null = null;

@@ -37,8 +37,8 @@ describe('parseSearchJson', () => {
     expect(c).toMatchObject({ title: 'Foo & Bar', year: 2015 });
   });
 
-  it('returns [] for non-array input', () => {
-    expect(parseSearchJson({ code: 'x' })).toEqual([]);
+  it('throws on a non-array response (WP error object)', () => {
+    expect(() => parseSearchJson({ code: 'rest_no_route' })).toThrow(PageStructureError);
   });
 });
 
@@ -141,6 +141,32 @@ describe('parseGamePage edge cases', () => {
     expect(p.year).toBe(2009);
     expect(p.releaseDate).toBeNull();
     expect(p.originalTitle).toBeNull();
+  });
+
+  it('throws when no role heading is recognised (renamed heading)', () => {
+    expect(() =>
+      parseGamePage(page('<h2>Sprecher</h2><table><tbody><tr><td>A</td><td>B</td></tr></tbody></table>'))
+    ).toThrow(PageStructureError);
+  });
+
+  it('throws when a role heading has no table', () => {
+    expect(() => parseGamePage(page('<h2>Hauptrollen</h2><div><p>x</p></div>'))).toThrow(PageStructureError);
+  });
+
+  it('accepts a heading with an empty table as zero credits', () => {
+    const p = parseGamePage(page('<h2>Hauptrollen</h2><table><thead><tr><th>Rolle</th></tr></thead><tbody></tbody></table>'));
+    expect(p.credits).toEqual([]);
+  });
+
+  it('rejects impossible dates but keeps the year', () => {
+    const p = parseGamePage(
+      page(
+        '<h2>Hauptrollen</h2><table><tbody></tbody></table>',
+        '<div class="elementor-widget-text-editor"><b>Erstveröffentlichung:</b><br>31. Februar 2012</div>'
+      )
+    );
+    expect(p.year).toBe(2012);
+    expect(p.releaseDate).toBeNull();
   });
 
   it('throws PageStructureError without cast container or title', () => {
