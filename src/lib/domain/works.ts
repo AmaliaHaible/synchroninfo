@@ -152,8 +152,12 @@ export async function removeMapping(db: Db, mappingId: number): Promise<void> {
 
 export async function setMyVersion(db: Db, workId: number, mappingId: number | null): Promise<void> {
   if (mappingId != null) {
-    const rows = await db.select('SELECT id FROM source_mapping WHERE id = ? AND work_id = ?', [mappingId, workId]);
+    const rows = await db.select<{ source: SourceId }>(
+      'SELECT source FROM source_mapping WHERE id = ? AND work_id = ?',
+      [mappingId, workId]
+    );
     if (rows.length === 0) throw new Error(`Zuordnung ${mappingId} gehört nicht zu Werk ${workId}`);
+    if (rows[0].source !== 'synchronkartei') throw new Error('Nur Synchronkartei-Fassungen sind wählbar');
   }
   await db.execute('UPDATE work SET my_version_mapping_id = ? WHERE id = ?', [mappingId, workId]);
 }
@@ -467,6 +471,49 @@ export async function setCreditOverride(
     await applyOverride(db, m.id);
   }
   await cleanupOrphans(db);
+}
+
+/** Blendet eine zusammengeführte Besetzungszeile (alle ihre Credits) aus bzw. ein; null hebt den Override auf. */
+export async function setRowHidden(db: Db, creditIds: number[], hidden: boolean | null): Promise<void> {
+  await setRowOverride(db, creditIds, { hidden });
+}
+
+/** Setzt/entfernt die Hauptrolle für alle Credits einer Besetzungszeile; null hebt den Override auf. */
+export async function setRowMain(db: Db, creditIds: number[], isMain: boolean | null): Promise<void> {
+  await setRowOverride(db, creditIds, { isMain });
+}
+
+/**
+ * Wendet einen Override auf jeden Credit einer Zeile an – je Rohtupel (Werk, Quelle, Rolle, Sprecher) genau
+ * einmal, da setCreditOverride ohnehin alle Credits dieses Tupels erfasst. Manuelle Credits einzeln.
+ */
+async function setRowOverride(
+  db: Db,
+  creditIds: number[],
+  o: { hidden?: boolean | null; isMain?: boolean | null }
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const id of creditIds) {
+    const rows = await db.select<{
+      work_id: number;
+      source: SourceId | null;
+      raw_role: string;
+      raw_speaker: string;
+    }>(
+      `SELECT c.work_id, m.source, c.raw_role, c.raw_speaker
+       FROM credit c LEFT JOIN source_mapping m ON m.id = c.mapping_id WHERE c.id = ?`,
+      [id]
+    );
+    if (rows.length === 0) throw new Error(`Credit ${id} nicht gefunden`);
+    const c = rows[0];
+    if (c.source != null) {
+      const k = overrideKey(c.raw_role, c.raw_speaker);
+      const tuple = JSON.stringify([c.work_id, c.source, k.roleNorm, k.speakerNorm]);
+      if (seen.has(tuple)) continue;
+      seen.add(tuple);
+    }
+    await setCreditOverride(db, id, o);
+  }
 }
 
 // ---------- Sprecher ----------

@@ -77,6 +77,26 @@ export interface WorkView {
     versionLabel: string | null;
     known: boolean;
   }[];
+  /** Zusammengeführte Besetzungszeilen: eine je (Rolle, Sprecher, ausgeblendet) über alle Quellen. */
+  rows: CastRow[];
+  /** Anzahl der Synchronkartei-Zuordnungen (Fassungen). */
+  versionCount: number;
+}
+
+export interface CastRow {
+  key: string;
+  characterId: number;
+  characterName: string;
+  speakerId: number;
+  speakerName: string;
+  /** Dedupliziert, Reihenfolge synchronkartei, anisearch, spielestimmen, manual. */
+  sources: ('manual' | SourceId)[];
+  versionLabels: string[];
+  isMain: boolean;
+  hidden: boolean;
+  known: boolean;
+  creditIds: number[];
+  manualCreditId: number | null;
 }
 
 export interface CollectionView {

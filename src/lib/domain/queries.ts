@@ -2,6 +2,7 @@ import type { Db } from '$lib/db/db';
 import type { SourceId, WorkKind } from '$lib/sources/types';
 import { normName } from '$lib/text/normalize';
 import type {
+  CastRow,
   CharacterTarget,
   CollectionView,
   DbSummary,
@@ -16,6 +17,7 @@ import type {
 } from './types';
 
 export type {
+  CastRow,
   CharacterTarget,
   CollectionView,
   DbSummary,
@@ -255,11 +257,12 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
     is_main: number;
     hidden: number;
     mapping_id: number | null;
+    source: SourceId | null;
     version_label: string | null;
     known: number;
   }>(
     `SELECT c.id, c.character_id, ch.name AS character_name, c.speaker_id, s.name AS speaker_name,
-       c.is_main, c.hidden, c.mapping_id, m.version_label,
+       c.is_main, c.hidden, c.mapping_id, m.source, m.version_label,
        EXISTS (SELECT 1 FROM known_role k WHERE k.character_id = c.character_id AND k.speaker_id = c.speaker_id) AS known
      FROM credit c
      JOIN character ch ON ch.id = c.character_id
@@ -293,8 +296,68 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
       manual: c.mapping_id == null,
       versionLabel: c.version_label,
       known: Number(c.known) === 1
-    }))
+    })),
+    rows: castRows(credits),
+    versionCount: mappings.filter((m) => m.source === 'synchronkartei').length
   };
+}
+
+const ROW_SOURCE_ORDER: ('manual' | SourceId)[] = ['synchronkartei', 'anisearch', 'spielestimmen', 'manual'];
+
+/**
+ * Fasst Credits (bereits sortiert: Hauptrolle, Position, id) zu Zeilen je (Rolle, Sprecher, ausgeblendet)
+ * zusammen. Die Zeilenreihenfolge folgt dem ersten Credit jeder Zeile: Hauptrolle zuerst, dann kleinste
+ * Position, dann id – eine Zeile ist Hauptrolle, sobald einer ihrer Credits es ist.
+ */
+function castRows(
+  credits: {
+    id: number;
+    character_id: number;
+    character_name: string;
+    speaker_id: number;
+    speaker_name: string;
+    is_main: number;
+    hidden: number;
+    mapping_id: number | null;
+    source: SourceId | null;
+    version_label: string | null;
+    known: number;
+  }[]
+): CastRow[] {
+  const rows = new Map<string, CastRow>();
+  for (const c of credits) {
+    const hidden = c.hidden === 1;
+    const key = `${c.character_id}:${c.speaker_id}:${hidden ? 1 : 0}`;
+    let row = rows.get(key);
+    if (!row) {
+      row = {
+        key,
+        characterId: c.character_id,
+        characterName: c.character_name,
+        speakerId: c.speaker_id,
+        speakerName: c.speaker_name,
+        sources: [],
+        versionLabels: [],
+        isMain: false,
+        hidden,
+        known: Number(c.known) === 1,
+        creditIds: [],
+        manualCreditId: null
+      };
+      rows.set(key, row);
+    }
+    const source = c.mapping_id == null ? 'manual' : c.source;
+    if (source != null && !row.sources.includes(source)) row.sources.push(source);
+    if (c.version_label != null && !row.versionLabels.includes(c.version_label))
+      row.versionLabels.push(c.version_label);
+    if (c.is_main === 1) row.isMain = true;
+    if (c.mapping_id == null && row.manualCreditId == null) row.manualCreditId = c.id;
+    row.creditIds.push(c.id);
+  }
+  for (const row of rows.values()) {
+    row.sources.sort((a, b) => ROW_SOURCE_ORDER.indexOf(a) - ROW_SOURCE_ORDER.indexOf(b));
+  }
+  return [...rows.values()];
 }
 
 // ---------- Kollektions-Seite ----------

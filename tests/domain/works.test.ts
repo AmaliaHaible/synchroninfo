@@ -19,10 +19,13 @@ import {
   setKnown,
   setMyVersion,
   setReleaseDate,
+  setRowHidden,
+  setRowMain,
   setSeen,
   setWorkCollection,
   splitSpeakerRef
 } from '$lib/domain/works';
+import { getWorkView } from '$lib/domain/queries';
 import { createTestDb } from '../helpers/test-db';
 
 function credit(roleName: string, speakerName: string, n: number, isMain: boolean | null = null): SourceCredit {
@@ -564,7 +567,95 @@ describe('speakers', () => {
   });
 });
 
+const ANI_URL = 'https://www.anisearch.de/anime/1';
+
+/** Synchronkartei (URL1) und aniSearch (ANI_URL) mit derselben Rolle/demselben Sprecher. */
+function twoSourceAdapters(pages: Record<string, SourceWorkPage>) {
+  const anisearch: SourceAdapter = {
+    id: 'anisearch',
+    kinds: ['film', 'serie'],
+    search: async () => [],
+    fetchWork: async (url) => {
+      const p = pages[url];
+      if (!p) throw new Error(`unbekannte URL ${url}`);
+      return p;
+    }
+  };
+  return { ...fakeAdapter(pages), anisearch };
+}
+
+function aniCredit(roleName: string, speakerName: string, n: number, isMain: boolean | null = null): SourceCredit {
+  return { ...credit(roleName, speakerName, n, isMain), speakerUrl: `https://www.anisearch.de/person/${n}` };
+}
+
+describe('row actions', () => {
+  async function mergedWork() {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      // Dieselbe Rolle zweimal in einer Quelle (z. B. zwei Abschnitte) → ein Override-Tupel.
+      [URL1]: page([
+        credit('Ernest', 'Alexander Merbeth', 1),
+        { ...credit('Ernest', 'Alexander Merbeth', 1), position: 2 }
+      ]),
+      [ANI_URL]: page([aniCredit('Ernest', 'Alexander MERBETH', 1)])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    expect((await importMapping(db, adapters, ani)).error).toBeNull();
+    return { db, adapters, workId };
+  }
+
+  it('row override survives refresh', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    let view = (await getWorkView(db, workId))!;
+    expect(view.rows).toHaveLength(1);
+    expect(view.rows[0].creditIds).toHaveLength(3);
+
+    await setRowHidden(db, view.rows[0].creditIds, true);
+    expect((await credits(db, workId)).map((r) => r.hidden)).toEqual([1, 1, 1]);
+    // Ein Override je Rohtupel (Quelle, Rolle, Sprecher), nicht je Credit.
+    expect(await db.select('SELECT source, hidden FROM credit_override ORDER BY source')).toEqual([
+      { source: 'anisearch', hidden: 1 },
+      { source: 'synchronkartei', hidden: 1 }
+    ]);
+
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => r.hidden)).toEqual([1, 1, 1]);
+    view = (await getWorkView(db, workId))!;
+    expect(view.rows.map((r) => [r.hidden, r.sources])).toEqual([[true, ['synchronkartei', 'anisearch']]]);
+
+    await setRowHidden(db, view.rows[0].creditIds, null);
+    expect((await credits(db, workId)).map((r) => r.hidden)).toEqual([0, 0, 0]);
+    expect(await db.select('SELECT id FROM credit_override')).toEqual([]);
+  });
+
+  it('setRowMain marks all credits of a row incl. manual ones', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    const manualId = await addManualCredit(db, workId, 'Ernest', 'Alexander Merbeth', false);
+    let view = (await getWorkView(db, workId))!;
+    expect(view.rows).toHaveLength(1);
+    expect(view.rows[0].manualCreditId).toBe(manualId);
+
+    await setRowMain(db, view.rows[0].creditIds, true);
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => r.is_main)).toEqual([1, 1, 1, 1]);
+    view = (await getWorkView(db, workId))!;
+    expect(view.rows[0].isMain).toBe(true);
+
+    await setRowMain(db, view.rows[0].creditIds, false);
+    expect((await credits(db, workId)).map((r) => r.is_main)).toEqual([0, 0, 0, 0]);
+  });
+});
+
 describe('mappings and deletion', () => {
+  it('setMyVersion rejects anisearch mapping', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'serie', title: 'Anime' });
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    await expect(setMyVersion(db, workId, ani)).rejects.toThrow('Nur Synchronkartei-Fassungen sind wählbar');
+    expect(await db.select('SELECT my_version_mapping_id AS v FROM work')).toEqual([{ v: null }]);
+  });
+
   it('removeMapping clears my_version', async () => {
     const db = await createTestDb();
     const adapters = fakeAdapter({
