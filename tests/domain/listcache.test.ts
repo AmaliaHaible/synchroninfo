@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Db } from '$lib/db/db';
-import { fetchCollectionLists, getCachedMissing, storeListMembers } from '$lib/domain/listcache';
+import { fetchCollectionLists, getCachedHit, getCachedMissing, storeListMembers } from '$lib/domain/listcache';
 import { createCollection, createWork } from '$lib/domain/works';
 import { CancelledError, type MetaHit, type TvdbClient } from '$lib/meta/tvdb';
 import { createTestDb } from '../helpers/test-db';
@@ -108,6 +108,19 @@ describe('getCachedMissing', () => {
     expect(r.complete).toBe(false);
     expect(r.fetchedAt).toBeNull();
     expect(r.items.map((m) => m.externalId)).toEqual(['1']);
+  });
+});
+
+describe('getCachedHit', () => {
+  it('returns the full cached hit by kind and id, else null', async () => {
+    const db = await createTestDb();
+    const movie = { ...hit('5', 'Film 5', '2009-12-19'), originalTitle: 'Eiga 5', year: 2009, imageUrl: 'https://x/5.jpg' };
+    const series = hit('5', 'Serie 5', null, 'series');
+    await storeListMembers(db, 'L1', [movie, series]);
+    await storeListMembers(db, 'L2', [movie]);
+    expect(await getCachedHit(db, 'movie', '5')).toEqual(movie);
+    expect(await getCachedHit(db, 'series', '5')).toEqual(series);
+    expect(await getCachedHit(db, 'movie', '6')).toBeNull();
   });
 });
 
