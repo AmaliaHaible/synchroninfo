@@ -7,6 +7,7 @@ export interface WorkRef {
   id: number;
   title: string;
   year: number | null;
+  releaseDate: string | null;
   type: WorkKind;
 }
 
@@ -49,6 +50,7 @@ export interface WorkRow {
   collection_id: number | null;
   my_version_mapping_id: number | null;
   manual: number;
+  release_date: string | null;
 }
 
 export interface WorkView {

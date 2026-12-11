@@ -66,7 +66,8 @@ function hit(externalId: string, title = 'Iron Man', year: number | null = 2008)
     title,
     originalTitle: null,
     year,
-    imageUrl: null
+    imageUrl: null,
+    releaseDate: null
   };
 }
 
@@ -84,6 +85,9 @@ function fakeTvdb(over: Partial<TvdbClient> = {}): TvdbClient {
     },
     async listMembers() {
       return [];
+    },
+    async details() {
+      return null;
     },
     ...over
   };
@@ -301,7 +305,8 @@ describe('commitAdd', () => {
     });
     const err = await commitAdd(db, adapters, hit('100'), {
       mappings: [],
-      collection: null
+      collection: null,
+      seen: false
     }).catch((e) => e);
     expect(err).toBeInstanceOf(WorkExistsError);
     expect(err.workId).toBe(id);
@@ -318,7 +323,8 @@ describe('commitAdd', () => {
     const series: MetaHit = { ...hit('100', 'Serie', 2010), kind: 'series' };
     const { workId } = await commitAdd(db, adapters, series, {
       mappings: [],
-      collection: null
+      collection: null,
+      seen: false
     });
     const [w] = await db.select<{ type: string; tvdb_kind: string }>('SELECT type, tvdb_kind FROM work WHERE id = ?', [
       workId
@@ -331,7 +337,8 @@ describe('commitAdd', () => {
     const cid = await createCollection(db, 'Eigene');
     const { workId } = await commitAdd(db, adapters, hit('100'), {
       mappings: [],
-      collection: { existingId: cid }
+      collection: { existingId: cid },
+      seen: false
     });
     const [w] = await db.select<{ collection_id: number }>('SELECT collection_id FROM work WHERE id = ?', [workId]);
     expect(w.collection_id).toBe(cid);
@@ -347,7 +354,8 @@ describe('commitAdd', () => {
           versionLabel: null
         }
       ],
-      collection: { tvdbList: list('20', 'MCU') }
+      collection: { tvdbList: list('20', 'MCU') },
+      seen: false
     };
     const { workId, results } = await commitAdd(db, adapters, hit('100'), choice);
     expect(results).toHaveLength(1);
@@ -368,13 +376,56 @@ describe('commitAdd', () => {
     // Zweites Werk mit derselben Liste verwendet die bestehende Kollektion.
     const second = await commitAdd(db, adapters, hit('101', 'Iron Man 2', 2010), {
       mappings: [],
-      collection: { tvdbList: list('20', 'MCU') }
+      collection: { tvdbList: list('20', 'MCU') },
+      seen: false
     });
     const [w2] = await db.select<{ collection_id: number }>('SELECT collection_id FROM work WHERE id = ?', [
       second.workId
     ]);
     expect(w2.collection_id).toBe(w.collection_id);
     expect(await db.select('SELECT id FROM collection')).toHaveLength(1);
+  });
+});
+
+describe('commitAdd (seen, release date, new collection)', () => {
+  const adapters = { synchronkartei: fakeAdapter([]) };
+
+  it('sets seen and releaseDate from hit', async () => {
+    const db = await createTestDb();
+    const { workId } = await commitAdd(db, adapters, { ...hit('100'), releaseDate: '2008-04-30' }, {
+      mappings: [],
+      collection: null,
+      seen: true
+    });
+    const [w] = await db.select<{ seen: number; release_date: string | null }>(
+      'SELECT seen, release_date FROM work WHERE id = ?',
+      [workId]
+    );
+    expect(w).toEqual({ seen: 1, release_date: '2008-04-30' });
+  });
+
+  it('with newName creates a collection and assigns the work', async () => {
+    const db = await createTestDb();
+    const { workId } = await commitAdd(db, adapters, hit('100'), {
+      mappings: [],
+      collection: { newName: '  Meine Reihe  ' },
+      seen: false
+    });
+    const cols = await db.select<{ id: number; name: string }>('SELECT id, name FROM collection');
+    expect(cols).toHaveLength(1);
+    expect(cols[0].name).toBe('Meine Reihe');
+    const [w] = await db.select<{ collection_id: number }>('SELECT collection_id FROM work WHERE id = ?', [workId]);
+    expect(w.collection_id).toBe(cols[0].id);
+  });
+
+  it('with blank newName throws and creates no work', async () => {
+    const db = await createTestDb();
+    await expect(
+      commitAdd(db, adapters, hit('100'), { mappings: [], collection: { newName: '   ' }, seen: false })
+    ).rejects.toThrow('Kollektionsname fehlt');
+    const [n] = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM work');
+    expect(Number(n.n)).toBe(0);
+    expect(await db.select('SELECT id FROM collection')).toHaveLength(0);
   });
 });
 

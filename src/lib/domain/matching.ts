@@ -24,7 +24,8 @@ export interface AddPlan {
 
 export interface AddChoice {
   mappings: { source: SourceId; url: string; versionLabel: string | null }[];
-  collection: { existingId: number } | { tvdbList: MetaList } | null;
+  collection: { existingId: number } | { tvdbList: MetaList } | { newName: string } | null;
+  seen: boolean;
 }
 
 /** Ein Werk mit dieser TVDB-id gibt es schon lokal. */
@@ -130,6 +131,10 @@ export async function commitAdd(
     hit.kind
   ]);
   if (dup.length > 0) throw new WorkExistsError(dup[0].id);
+  // Vor dem Schreiben prüfen, damit bei leerem Namen nichts entsteht.
+  if (choice.collection && 'newName' in choice.collection && choice.collection.newName.trim() === '') {
+    throw new Error('Kollektionsname fehlt');
+  }
 
   const workId = await createWork(db, {
     type: kindOf(hit),
@@ -138,7 +143,9 @@ export async function commitAdd(
     year: hit.year,
     imageUrl: hit.imageUrl,
     tvdbId: hit.externalId,
-    tvdbKind: hit.kind
+    tvdbKind: hit.kind,
+    releaseDate: hit.releaseDate,
+    seen: choice.seen
   });
 
   // Kollektion zuerst, damit Rollen beim Import direkt im richtigen Scope landen.
@@ -146,7 +153,7 @@ export async function commitAdd(
     let collectionId: number;
     if ('existingId' in choice.collection) {
       collectionId = choice.collection.existingId;
-    } else {
+    } else if ('tvdbList' in choice.collection) {
       const list = choice.collection.tvdbList;
       collectionId =
         (await findCollectionByRef(db, 'tvdb', list.externalId)) ??
@@ -155,6 +162,8 @@ export async function commitAdd(
           externalId: list.externalId,
           name: list.name
         }));
+    } else {
+      collectionId = await createCollection(db, choice.collection.newName.trim());
     }
     await setWorkCollection(db, workId, collectionId);
   }

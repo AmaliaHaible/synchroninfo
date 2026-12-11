@@ -17,6 +17,7 @@ import {
   setCreditOverride,
   setKnown,
   setMyVersion,
+  setReleaseDate,
   setSeen,
   setWorkCollection,
   splitSpeakerRef
@@ -100,6 +101,31 @@ async function characterId(db: Db, scope: string, name: string): Promise<number 
 }
 
 describe('works and collections', () => {
+  it('createWork stores releaseDate and seen', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'A', releaseDate: '2009-12-01', seen: true });
+    const plain = await createWork(db, { type: 'film', title: 'B' });
+    const rows = await db.select<{ id: number; seen: number; release_date: string | null }>(
+      'SELECT id, seen, release_date FROM work ORDER BY id'
+    );
+    expect(rows).toEqual([
+      { id: workId, seen: 1, release_date: '2009-12-01' },
+      { id: plain, seen: 0, release_date: null }
+    ]);
+  });
+
+  it('setReleaseDate overwrites', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'A', releaseDate: '2009-12-01' });
+    await setReleaseDate(db, workId, '2010-01-02');
+    const get = async () =>
+      (await db.select<{ release_date: string | null }>('SELECT release_date FROM work WHERE id = ?', [workId]))[0]
+        .release_date;
+    expect(await get()).toBe('2010-01-02');
+    await setReleaseDate(db, workId, null);
+    expect(await get()).toBeNull();
+  });
+
   it('createWork and createCollection maintain search_text', async () => {
     const db = await createTestDb();
     const workId = await createWork(db, {

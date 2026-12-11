@@ -10,6 +10,8 @@ export interface MetaHit {
   originalTitle: string | null;
   year: number | null;
   imageUrl: string | null;
+  /** ISO-Datum (YYYY-MM-DD) der Erstveröffentlichung, falls bekannt. */
+  releaseDate: string | null;
 }
 
 export interface MetaList {
@@ -23,6 +25,8 @@ export interface TvdbClient {
   search(query: string, kind: 'movie' | 'series'): Promise<MetaHit[]>;
   lists(externalId: string, kind: 'movie' | 'series'): Promise<MetaList[]>;
   listMembers(listId: string): Promise<MetaHit[]>;
+  /** Ein Werk mit deutschem Titel und Erscheinungsdatum; null, wenn es bei TVDB nicht (mehr) existiert. */
+  details(kind: 'movie' | 'series', externalId: string): Promise<MetaHit | null>;
 }
 
 export class MissingApiKeyError extends Error {
@@ -39,6 +43,7 @@ interface SearchItem {
   translations?: Record<string, string> | null;
   year?: string | null;
   image_url?: string | null;
+  first_air_time?: string | null;
 }
 
 interface ExtendedRecord {
@@ -46,6 +51,10 @@ interface ExtendedRecord {
   name?: string;
   year?: string | null;
   image?: string | null;
+  /** Filme */
+  first_release?: { date?: string | null } | null;
+  /** Serien */
+  firstAired?: string | null;
   translations?: { nameTranslations?: { name?: string; language?: string }[] } | null;
   lists?: { id: number; name: string; isOfficial?: boolean }[] | null;
 }
@@ -61,13 +70,19 @@ function parseYear(year: string | null | undefined): number | null {
   return m ? Number(m[0]) : null;
 }
 
+function parseDate(date: string | null | undefined): string | null {
+  const m = date ? /^\d{4}-\d{2}-\d{2}/.exec(date.trim()) : null;
+  return m ? m[0] : null;
+}
+
 function makeHit(
   kind: 'movie' | 'series',
   externalId: string,
   name: string,
   german: string | undefined,
   year: string | null | undefined,
-  image: string | null | undefined
+  image: string | null | undefined,
+  releaseDate: string | null | undefined
 ): MetaHit {
   const title = german?.trim() || name;
   return {
@@ -77,7 +92,8 @@ function makeHit(
     title,
     originalTitle: name !== title ? name : null,
     year: parseYear(year),
-    imageUrl: image || null
+    imageUrl: image || null,
+    releaseDate: parseDate(releaseDate)
   };
 }
 
@@ -121,7 +137,28 @@ export function createTvdbClient(
 
   const segment = (kind: 'movie' | 'series') => (kind === 'movie' ? 'movies' : 'series');
 
+  /** Ein Aufruf liefert Name, Jahr, Bild, Erscheinungsdatum und (mit meta=translations) den deutschen Titel. */
+  async function details(kind: 'movie' | 'series', id: string): Promise<MetaHit | null> {
+    let rec: ExtendedRecord;
+    try {
+      rec = (
+        await get<{ data: ExtendedRecord }>(
+          `/${segment(kind)}/${encodeURIComponent(id)}/extended?meta=translations&short=true`
+        )
+      ).data;
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 404) return null;
+      throw err;
+    }
+    if (!rec.name) return null;
+    const german = rec.translations?.nameTranslations?.find((t) => t.language === GERMAN)?.name;
+    const date = kind === 'movie' ? rec.first_release?.date : rec.firstAired;
+    return makeHit(kind, id, rec.name, german, rec.year, rec.image, date);
+  }
+
   return {
+    details,
+
     async search(query, kind) {
       const params = new URLSearchParams({ query, type: kind, limit: '20' });
       const res = await get<{ data?: SearchItem[] | null }>(`/search?${params.toString()}`);
@@ -130,7 +167,15 @@ export function createTvdbClient(
         const externalId = item.tvdb_id ?? item.id?.replace(/^[a-z]+-/, '');
         if (!externalId || !item.name) continue;
         hits.push(
-          makeHit(kind, externalId, item.name, item.translations?.[GERMAN], item.year, item.image_url)
+          makeHit(
+            kind,
+            externalId,
+            item.name,
+            item.translations?.[GERMAN],
+            item.year,
+            item.image_url,
+            item.first_air_time
+          )
         );
       }
       return hits;
@@ -157,21 +202,8 @@ export function createTvdbClient(
         const kind = e.movieId ? 'movie' : e.seriesId ? 'series' : null;
         if (!kind) continue;
         const id = String(kind === 'movie' ? e.movieId : e.seriesId);
-        // Ein Aufruf liefert Name, Jahr, Bild und (mit meta=translations) den deutschen Titel.
-        let rec: ExtendedRecord;
-        try {
-          rec = (
-            await get<{ data: ExtendedRecord }>(
-              `/${segment(kind)}/${id}/extended?meta=translations&short=true`
-            )
-          ).data;
-        } catch (err) {
-          if (err instanceof HttpError && err.status === 404) continue;
-          throw err;
-        }
-        if (!rec.name) continue;
-        const german = rec.translations?.nameTranslations?.find((t) => t.language === GERMAN)?.name;
-        hits.push(makeHit(kind, id, rec.name, german, rec.year, rec.image));
+        const hit = await details(kind, id);
+        if (hit) hits.push(hit);
       }
       memberCache.set(listId, hits);
       return hits;

@@ -409,7 +409,7 @@
     try {
       const { workId } = await serialize(async () => {
         const { db, adapters } = await getServices();
-        return commitAdd(db, adapters, hitToCommit, { mappings, collection });
+        return commitAdd(db, adapters, hitToCommit, { mappings, collection, seen: false });
       });
       await goto(`/werk/${workId}`);
     } catch (e) {

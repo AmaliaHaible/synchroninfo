@@ -49,7 +49,8 @@ describe('tvdb client', () => {
       title: 'Der unglaubliche Hulk',
       originalTitle: 'The Incredible Hulk',
       year: 2008,
-      imageUrl: 'https://artworks.thetvdb.com/banners/movies/1234/posters/hulk.jpg'
+      imageUrl: 'https://artworks.thetvdb.com/banners/movies/1234/posters/hulk.jpg',
+      releaseDate: '2009-12-01'
     });
     // ohne deutsche Übersetzung: Titel = name, kein originalTitle
     expect(hits[1].title).toBe('Iron Man');
@@ -57,11 +58,73 @@ describe('tvdb client', () => {
     // ohne Jahr/Bild
     expect(hits[2].year).toBeNull();
     expect(hits[2].imageUrl).toBeNull();
+    expect(hits[2].releaseDate).toBeNull();
     const search = calls.find((c) => c.url.includes('/search'))!;
     expect(search.url).toContain('https://api4.thetvdb.com/v4/search?');
     expect(search.url).toContain('query=Hulk');
     expect(search.url).toContain('type=movie');
     expect(search.url).toContain('limit=20');
+  });
+
+  it('search parses releaseDate', async () => {
+    const { fetcher } = fakeFetcher({
+      '/login': fx('login'),
+      '/search': fx('search-movie')
+    });
+    const hits = await createTvdbClient(fetcher, key).search('Hulk', 'movie');
+    expect(hits.map((h) => h.releaseDate)).toEqual(['2009-12-01', null, null]);
+  });
+
+  it('search keeps only the date part and rejects malformed dates', async () => {
+    const item = (id: string, first: string) => ({ tvdb_id: id, name: `N${id}`, first_air_time: first });
+    const { fetcher } = fakeFetcher({
+      '/login': fx('login'),
+      '/search': {
+        data: [item('1', '2009-12-01T10:00:00Z'), item('2', 'not a date'), item('3', '2009')]
+      }
+    });
+    const hits = await createTvdbClient(fetcher, key).search('x', 'movie');
+    expect(hits.map((h) => h.releaseDate)).toEqual(['2009-12-01', null, null]);
+  });
+
+  it('details returns hit with releaseDate for a movie', async () => {
+    const { fetcher, calls } = fakeFetcher({
+      '/login': fx('login'),
+      '/movies/5678/extended': fx('member-movie-5678')
+    });
+    const hit = await createTvdbClient(fetcher, key).details('movie', '5678');
+    expect(hit).toEqual({
+      provider: 'tvdb',
+      externalId: '5678',
+      kind: 'movie',
+      title: 'Iron Man',
+      originalTitle: null,
+      year: 2008,
+      imageUrl: 'https://artworks.thetvdb.com/banners/movies/5678/posters/ironman.jpg',
+      releaseDate: '2008-04-30'
+    });
+    const url = calls.find((c) => c.url.includes('/movies/5678/extended'))!.url;
+    expect(url).toContain('meta=translations');
+    expect(url).toContain('short=true');
+  });
+
+  it('details returns hit with releaseDate for a series', async () => {
+    const { fetcher } = fakeFetcher({
+      '/login': fx('login'),
+      '/series/4321/extended': fx('member-series-4321')
+    });
+    const hit = await createTvdbClient(fetcher, key).details('series', '4321');
+    expect(hit).toMatchObject({
+      kind: 'series',
+      title: "Marvel's Agents of S.H.I.E.L.D.",
+      originalTitle: 'Agents of S.H.I.E.L.D.',
+      releaseDate: '2018-04-08'
+    });
+  });
+
+  it('details returns null on 404', async () => {
+    const { fetcher } = fakeFetcher({ '/login': fx('login') });
+    expect(await createTvdbClient(fetcher, key).details('movie', '1')).toBeNull();
   });
 
   it('logs in once and reuses token', async () => {
@@ -153,7 +216,8 @@ describe('tvdb client', () => {
         title: 'Iron Man',
         originalTitle: null,
         year: 2008,
-        imageUrl: 'https://artworks.thetvdb.com/banners/movies/5678/posters/ironman.jpg'
+        imageUrl: 'https://artworks.thetvdb.com/banners/movies/5678/posters/ironman.jpg',
+        releaseDate: '2008-04-30'
       },
       {
         provider: 'tvdb',
@@ -162,7 +226,8 @@ describe('tvdb client', () => {
         title: "Marvel's Agents of S.H.I.E.L.D.",
         originalTitle: 'Agents of S.H.I.E.L.D.',
         year: 2013,
-        imageUrl: 'https://artworks.thetvdb.com/banners/posters/4321-1.jpg'
+        imageUrl: 'https://artworks.thetvdb.com/banners/posters/4321-1.jpg',
+        releaseDate: '2018-04-08'
       }
     ]);
   });

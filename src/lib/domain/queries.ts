@@ -57,6 +57,7 @@ interface SpeakerCredit {
   work_id: number;
   title: string;
   year: number | null;
+  release_date: string | null;
   type: WorkKind;
   seen: number;
   my_version_mapping_id: number | null;
@@ -100,7 +101,7 @@ function buildEntries(credits: SpeakerCredit[], labelFrom: (c: SpeakerCredit) =>
     }
     if (c.is_main === 1) e.isMain = true;
     if (!e.works.some((w) => w.id === c.work_id)) {
-      e.works.push({ id: c.work_id, title: c.title, year: c.year, type: c.type });
+      e.works.push({ id: c.work_id, title: c.title, year: c.year, releaseDate: c.release_date, type: c.type });
     }
     if (c.version_label != null && labelFrom(c) && !e.versionLabels.includes(c.version_label)) {
       e.versionLabels.push(c.version_label);
@@ -147,7 +148,7 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
 
   const credits = await db.select<SpeakerCredit>(
     `SELECT c.character_id, ch.name AS character_name, ch.scope, col.name AS collection_name,
-       c.work_id, w.title, w.year, w.type, w.seen, w.my_version_mapping_id,
+       c.work_id, w.title, w.year, w.release_date, w.type, w.seen, w.my_version_mapping_id,
        c.mapping_id, m.source, mm.source AS my_source, m.version_label, c.is_main
      FROM credit c
      JOIN character ch ON ch.id = c.character_id
@@ -203,7 +204,7 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
 export async function getWorkView(db: Db, workId: number): Promise<WorkView | null> {
   const works = await db.select<WorkRow>(
     `SELECT id, type, title, original_title, year, image_url, tvdb_id, tvdb_kind, seen, collection_id,
-       my_version_mapping_id, manual
+       my_version_mapping_id, manual, release_date
      FROM work WHERE id = ?`,
     [workId]
   );
@@ -297,12 +298,13 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
     id: number;
     title: string;
     year: number | null;
+    release_date: string | null;
     type: WorkKind;
     seen: number;
     mapping_count: number;
     last_error: string | null;
   }>(
-    `SELECT w.id, w.title, w.year, w.type, w.seen,
+    `SELECT w.id, w.title, w.year, w.release_date, w.type, w.seen,
        (SELECT COUNT(*) FROM source_mapping m WHERE m.work_id = w.id) AS mapping_count,
        (SELECT m.last_error FROM source_mapping m WHERE m.work_id = w.id AND m.last_error IS NOT NULL
         ORDER BY m.id LIMIT 1) AS last_error
@@ -324,7 +326,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
     [scope]
   );
   const characterWorks = await db.select<WorkRef & { character_id: number }>(
-    `SELECT DISTINCT c.character_id, w.id, w.title, w.year, w.type
+    `SELECT DISTINCT c.character_id, w.id, w.title, w.year, w.release_date AS releaseDate, w.type
      FROM credit c JOIN work w ON w.id = c.work_id JOIN character ch ON ch.id = c.character_id
      WHERE ch.scope = ? AND c.hidden = 0
      ORDER BY w.year IS NULL, w.year, w.title COLLATE NOCASE, w.id`,
@@ -339,6 +341,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
       id: w.id,
       title: w.title,
       year: w.year,
+      releaseDate: w.release_date,
       type: w.type,
       seen: w.seen === 1,
       mappingCount: Number(w.mapping_count),
@@ -352,7 +355,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
         .map((s) => ({ id: s.id, name: s.name, known: Number(s.known) === 1 })),
       works: characterWorks
         .filter((w) => w.character_id === ch.id)
-        .map((w) => ({ id: w.id, title: w.title, year: w.year, type: w.type }))
+        .map((w) => ({ id: w.id, title: w.title, year: w.year, releaseDate: w.releaseDate, type: w.type }))
     }))
   };
 }

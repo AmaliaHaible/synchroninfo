@@ -14,6 +14,9 @@ export interface NewWork {
   tvdbId?: string | null;
   tvdbKind?: 'movie' | 'series' | null;
   manual?: boolean;
+  /** ISO-Datum (YYYY-MM-DD). */
+  releaseDate?: string | null;
+  seen?: boolean;
 }
 
 interface WorkRow {
@@ -35,8 +38,8 @@ function flag(b: boolean | null): number | null {
 
 export async function createWork(db: Db, w: NewWork): Promise<number> {
   const r = await db.execute(
-    `INSERT INTO work (type, title, original_title, year, image_url, tvdb_id, tvdb_kind, manual, search_text)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO work (type, title, original_title, year, image_url, tvdb_id, tvdb_kind, manual, release_date, seen, search_text)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       w.type,
       w.title,
@@ -46,6 +49,8 @@ export async function createWork(db: Db, w: NewWork): Promise<number> {
       w.tvdbId ?? null,
       w.tvdbKind ?? null,
       w.manual ? 1 : 0,
+      w.releaseDate ?? null,
+      w.seen ? 1 : 0,
       searchText(w.title, w.originalTitle)
     ]
   );
@@ -67,6 +72,11 @@ export async function deleteWork(db: Db, workId: number): Promise<void> {
 
 export async function setSeen(db: Db, workId: number, seen: boolean): Promise<void> {
   await db.execute('UPDATE work SET seen = ? WHERE id = ?', [seen ? 1 : 0, workId]);
+}
+
+/** Manuelle Eingabe des Erscheinungsdatums (ISO); überschreibt, weil es der eigene Wert des Nutzers ist. */
+export async function setReleaseDate(db: Db, workId: number, date: string | null): Promise<void> {
+  await db.execute('UPDATE work SET release_date = ? WHERE id = ?', [date, workId]);
 }
 
 // ---------- Quell-Zuordnungen / Fassungen ----------
