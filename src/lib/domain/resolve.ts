@@ -12,7 +12,7 @@ export function scopeOf(work: { id: number; collection_id: number | null }): Sco
  * Sprecher finden oder anlegen: 1) über die URL, 2) über den normalisierten Namen (kleinste id),
  * 3) neu. Bei 2/3 wird die URL (falls vorhanden) als speaker_ref ergänzt.
  */
-export async function resolveSpeaker(db: Db, name: string, url: string | null, source: SourceId): Promise<number> {
+export async function resolveSpeaker(db: Db, name: string, url: string | null, source: SourceId | 'manual'): Promise<number> {
   if (url != null) {
     const byUrl = await db.select<{ speaker_id: number }>('SELECT speaker_id FROM speaker_ref WHERE url = ?', [url]);
     if (byUrl.length > 0) return byUrl[0].speaker_id;
