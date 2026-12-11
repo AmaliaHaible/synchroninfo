@@ -384,6 +384,16 @@ describe('searchAll', () => {
     expect((await searchAll(db, 'e', 3)).map((h) => h.label)).toEqual(['Tobias Meister', 'Detective Y', 'Pepper Potts']);
   });
 
+  it('restricts to the given kinds so earlier kinds cannot starve the limit', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    // Ohne Einschränkung füllen Sprecher und Rollen das Limit.
+    expect((await searchAll(db, 'e', 3)).map((h) => h.kind)).toEqual(['speaker', 'character', 'character']);
+    expect((await searchAll(db, 'e', 3, ['work'])).map((h) => h.label)).toEqual(['Avengers', 'Nebenfilm X']);
+    expect((await searchAll(db, 'marv', 50, ['work', 'speaker'])).map((h) => h.kind)).toEqual([]);
+    expect((await searchAll(db, 'marv', 50, ['collection'])).map((h) => h.id)).toEqual([s.marvel]);
+  });
+
   it('treats LIKE wildcards literally', async () => {
     const db = await createTestDb();
     await createWork(db, { type: 'film', title: '100% Wolf' });

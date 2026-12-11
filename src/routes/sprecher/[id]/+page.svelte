@@ -122,7 +122,7 @@
     const timer = setTimeout(async () => {
       try {
         const { db } = await getServices();
-        const found = await searchAll(db, trimmed);
+        const found = await searchAll(db, trimmed, 50, ['speaker']);
         if (seq !== mergeSearchSeq) return;
         mergeHits = found.filter((h) => h.kind === 'speaker' && h.id !== id);
       } catch (e) {

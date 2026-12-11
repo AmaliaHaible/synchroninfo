@@ -359,8 +359,16 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
 
 // ---------- Suche ----------
 
-/** Alle Wortteile der Anfrage müssen (normalisiert) im Suchfeld vorkommen; Sprecher, Rollen, Werke, Kollektionen. */
-export async function searchAll(db: Db, query: string, limit = 50): Promise<SearchHit[]> {
+/**
+ * Alle Wortteile der Anfrage müssen (normalisiert) im Suchfeld vorkommen; Sprecher, Rollen, Werke, Kollektionen.
+ * Mit `kinds` werden nur diese Arten abgefragt (sonst können frühere Arten das Limit aufbrauchen).
+ */
+export async function searchAll(
+  db: Db,
+  query: string,
+  limit = 50,
+  kinds?: SearchHit['kind'][]
+): Promise<SearchHit[]> {
   const parts = normName(query)
     .split(' ')
     .filter((p) => p !== '');
@@ -368,7 +376,7 @@ export async function searchAll(db: Db, query: string, limit = 50): Promise<Sear
   const patterns = parts.map((p) => `%${p.replace(/[\\%_]/g, (ch) => '\\' + ch)}%`);
   const where = (column: string) => patterns.map(() => `${column} LIKE ? ESCAPE '\\'`).join(' AND ');
 
-  const kinds: { kind: SearchHit['kind']; sql: string }[] = [
+  const queries: { kind: SearchHit['kind']; sql: string }[] = [
     {
       kind: 'speaker',
       sql: `SELECT s.id, s.name AS label, NULL AS sub FROM speaker s
@@ -393,7 +401,8 @@ export async function searchAll(db: Db, query: string, limit = 50): Promise<Sear
   ];
 
   const hits: SearchHit[] = [];
-  for (const { kind, sql } of kinds) {
+  for (const { kind, sql } of queries) {
+    if (kinds && !kinds.includes(kind)) continue;
     const remaining = limit - hits.length;
     if (remaining <= 0) break;
     const rows = await db.select<{ id: number; label: string; sub: string | null }>(`${sql} LIMIT ?`, [
