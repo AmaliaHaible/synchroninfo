@@ -14,6 +14,7 @@ import {
   findCollectionByRef,
   mergeSpeakers,
   removeMapping,
+  removeRenameRule,
   renameCharacter,
   renameCollection,
   setCreditOverride,
@@ -28,7 +29,7 @@ import {
   setWorkCollection,
   splitSpeakerRef
 } from '$lib/domain/works';
-import { getWorkView } from '$lib/domain/queries';
+import { getWorkView, listMergedNames } from '$lib/domain/queries';
 import { createTestDb } from '../helpers/test-db';
 
 function credit(roleName: string, speakerName: string, n: number, isMain: boolean | null = null): SourceCredit {
@@ -1180,5 +1181,124 @@ describe('role notes', () => {
     await deleteWork(db, b);
     expect(await notes(db)).toEqual([]);
     expect(await db.select('SELECT id FROM speaker')).toEqual([]);
+  });
+});
+
+describe('undo a merge', () => {
+  const notes = (db: Db) =>
+    db.select<{ work_id: number; character_id: number; speaker_id: number; note: string }>(
+      'SELECT work_id, character_id, speaker_id, note FROM role_note ORDER BY work_id, character_id, speaker_id'
+    );
+
+  async function mergedMoblit(db: Db) {
+    const adapters = fakeAdapter({
+      [URL1]: page([
+        credit('Moblit (1. Stimme)', 'Sprecher Eins', 1),
+        credit('Moblit (2. Stimme)', 'Sprecher Zwei', 2),
+        credit('Hanji', 'Sprecher Drei', 3)
+      ])
+    });
+    const { workId } = await workWithImport(db, 'Attack', URL1, adapters);
+    await renameCharacter(db, (await characterId(db, `w:${workId}`, 'Moblit (1. Stimme)'))!, 'Moblit');
+    await renameCharacter(db, (await characterId(db, `w:${workId}`, 'Moblit (2. Stimme)'))!, 'Moblit');
+    return { workId, moblit: (await characterId(db, `w:${workId}`, 'Moblit'))! };
+  }
+
+  it('listMergedNames lists the rules pointing at the role and nothing unrelated', async () => {
+    const db = await createTestDb();
+    const { workId, moblit } = await mergedMoblit(db);
+    // Schreibweisen-Regel (gleiche Norm) und fremde Regel dürfen nicht auftauchen
+    await renameCharacter(db, moblit, 'MOBLIT');
+    await renameCharacter(db, (await characterId(db, `w:${workId}`, 'Hanji'))!, 'Hanji Zoe');
+
+    const merged = await listMergedNames(db, (await characterId(db, `w:${workId}`, 'MOBLIT'))!);
+    expect(merged.map((m) => m.fromName)).toEqual(['Moblit (1. Stimme)', 'Moblit (2. Stimme)']);
+    const rules = await db.select<{ id: number; from_norm: string }>('SELECT id, from_norm FROM rename_rule');
+    expect(merged.map((m) => m.ruleId).sort()).toEqual(
+      rules.filter((r) => r.from_norm.startsWith('moblit (')).map((r) => r.id).sort()
+    );
+    expect(await listMergedNames(db, (await characterId(db, `w:${workId}`, 'Hanji Zoe'))!)).toEqual([
+      { ruleId: expect.any(Number), fromName: 'Hanji' }
+    ]);
+  });
+
+  it('listMergedNames follows repointed rules and falls back to from_norm without credits', async () => {
+    const db = await createTestDb();
+    const { workId, moblit } = await mergedMoblit(db);
+    await renameCharacter(db, moblit, 'Moblit Berner');
+    const id = (await characterId(db, `w:${workId}`, 'Moblit Berner'))!;
+    expect((await listMergedNames(db, id)).map((m) => m.fromName)).toEqual([
+      'Moblit (1. Stimme)',
+      'Moblit (2. Stimme)'
+    ]);
+    // Regel ohne passenden Credit (z. B. Quelle liefert die Rolle nicht mehr)
+    await db.execute("INSERT INTO rename_rule (scope, from_norm, to_name) VALUES (?, 'moblit alt', 'Moblit Berner')", [
+      `w:${workId}`
+    ]);
+    expect((await listMergedNames(db, id)).map((m) => m.fromName)).toContain('moblit alt');
+    expect(await listMergedNames(db, 99999)).toEqual([]);
+  });
+
+  it('removeRenameRule splits the credits off, keeps known_role and moves the note with its speaker', async () => {
+    const db = await createTestDb();
+    const { workId, moblit } = await mergedMoblit(db);
+    const one = await speakerId(db, 'Sprecher Eins');
+    const two = await speakerId(db, 'Sprecher Zwei');
+    await setKnown(db, moblit, one, true);
+    await setKnown(db, moblit, two, true);
+    await setRoleNote(db, workId, moblit, two, 'ab Folge 20');
+
+    const rule = (await listMergedNames(db, moblit)).find((m) => m.fromName === 'Moblit (2. Stimme)')!;
+    await removeRenameRule(db, rule.ruleId);
+
+    expect((await credits(db, workId)).map((c) => [c.role, c.speaker])).toEqual([
+      ['Moblit', 'Sprecher Eins'],
+      ['Moblit (2. Stimme)', 'Sprecher Zwei'],
+      ['Hanji', 'Sprecher Drei']
+    ]);
+    const split = (await characterId(db, `w:${workId}`, 'Moblit (2. Stimme)'))!;
+    expect(await db.select('SELECT id FROM character WHERE scope = ? AND name = ?', [`w:${workId}`, 'Moblit'])).toEqual([
+      { id: moblit }
+    ]);
+    // known_role bleibt bei der Rolle, die den Namen behält
+    expect(
+      await db.select('SELECT character_id, speaker_id FROM known_role ORDER BY speaker_id')
+    ).toEqual([
+      { character_id: moblit, speaker_id: one },
+      { character_id: moblit, speaker_id: two }
+    ]);
+    // Notiz folgt dem Sprecher auf die abgetrennte Rolle
+    expect(await notes(db)).toEqual([{ work_id: workId, character_id: split, speaker_id: two, note: 'ab Folge 20' }]);
+    // die andere Regel bleibt, die entfernte ist weg
+    expect((await listMergedNames(db, moblit)).map((m) => m.fromName)).toEqual(['Moblit (1. Stimme)']);
+  });
+
+  it('removeRenameRule for a rule on a role that only has that source name restores the original role', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({ [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1)]) });
+    const { workId } = await workWithImport(db, 'Layton', URL1, adapters);
+    const old = (await credits(db, workId))[0];
+    await renameCharacter(db, old.character_id, 'Professor Layton');
+    const prof = (await characterId(db, `w:${workId}`, 'Professor Layton'))!;
+    const s = await speakerId(db, 'Mario Hassert');
+    await setKnown(db, prof, s, true);
+
+    const [m] = await listMergedNames(db, prof);
+    await removeRenameRule(db, m.ruleId);
+
+    const back = (await characterId(db, `w:${workId}`, 'Hershel Layton'))!;
+    expect(await characterId(db, `w:${workId}`, 'Professor Layton')).toBeNull();
+    expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
+      { character_id: back, speaker_id: s }
+    ]);
+  });
+
+  it('removeRenameRule throws for an unknown rule and changes nothing', async () => {
+    const db = await createTestDb();
+    const { workId } = await mergedMoblit(db);
+    const before = await credits(db, workId);
+    await expect(removeRenameRule(db, 99999)).rejects.toThrow('99999');
+    expect(await credits(db, workId)).toEqual(before);
+    expect(await db.select('SELECT id FROM rename_rule')).toHaveLength(2);
   });
 });

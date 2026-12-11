@@ -905,3 +905,36 @@ export async function findRenameTarget(
   );
   return rows[0] ?? null;
 }
+
+/**
+ * Umbenennungsregeln, die auf den Namen der Rolle zeigen (die Spur früherer Zusammenführungen), ohne die
+ * reine Schreibweisen-Regel der Rolle selbst. fromName: Rohname eines Credits mit dieser Norm, sonst from_norm.
+ */
+export async function listMergedNames(db: Db, characterId: number): Promise<{ ruleId: number; fromName: string }[]> {
+  const chars = await db.select<{ scope: string; norm_name: string }>(
+    'SELECT scope, norm_name FROM character WHERE id = ?',
+    [characterId]
+  );
+  if (chars.length === 0) return [];
+  const { scope, norm_name: own } = chars[0];
+  const rules = await db.select<{ id: number; from_norm: string; to_name: string }>(
+    'SELECT id, from_norm, to_name FROM rename_rule WHERE scope = ? ORDER BY id',
+    [scope]
+  );
+  const mine = rules.filter((r) => r.from_norm !== own && normName(r.to_name) === own);
+  if (mine.length === 0) return [];
+
+  // Rohnamen der Credits im Scope (Rolle der Kollektion bzw. des Werks) zur Anzeige.
+  const raws = await db.select<{ raw_role: string }>(
+    `SELECT DISTINCT c.raw_role FROM credit c JOIN work w ON w.id = c.work_id
+     WHERE ? = CASE WHEN w.collection_id IS NOT NULL THEN 'c:' || w.collection_id ELSE 'w:' || w.id END
+     ORDER BY c.raw_role`,
+    [scope]
+  );
+  const display = new Map<string, string>();
+  for (const r of raws) {
+    const n = normName(r.raw_role);
+    if (!display.has(n)) display.set(n, r.raw_role);
+  }
+  return mine.map((r) => ({ ruleId: r.id, fromName: display.get(r.from_norm) ?? r.from_norm }));
+}

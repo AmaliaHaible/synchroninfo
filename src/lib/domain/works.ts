@@ -347,6 +347,18 @@ export async function renameCharacter(db: Db, characterId: number, newName: stri
   await reassignScope(db, scope);
 }
 
+/**
+ * Hebt eine Zusammenführung auf: löscht die Umbenennungsregel und ordnet die Credits des Scopes neu zu.
+ * Credits mit dem Quellnamen der Regel bekommen wieder eine eigene Rolle (benannt nach dem Rohwert);
+ * „kenne ich“ und Notizen bleiben bei der Rolle, die den Namen behält (Notizen folgen ihrem Sprecher).
+ */
+export async function removeRenameRule(db: Db, ruleId: number): Promise<void> {
+  const rows = await db.select<{ scope: Scope }>('SELECT scope FROM rename_rule WHERE id = ?', [ruleId]);
+  if (rows.length === 0) throw new Error(`Umbenennungsregel ${ruleId} nicht gefunden`);
+  await db.execute('DELETE FROM rename_rule WHERE id = ?', [ruleId]);
+  await reassignScope(db, rows[0].scope);
+}
+
 async function upsertRule(db: Db, scope: Scope, fromNorm: string, toName: string): Promise<void> {
   await db.execute(
     `INSERT INTO rename_rule (scope, from_norm, to_name) VALUES (?, ?, ?)
