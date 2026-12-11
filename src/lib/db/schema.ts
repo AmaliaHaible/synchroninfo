@@ -54,7 +54,12 @@ const MIGRATIONS: string[][] = [
       PRIMARY KEY (list_id, kind, external_id))`
   ],
   [`ALTER TABLE source_mapping ADD COLUMN title TEXT`],
-  [`CREATE TABLE IF NOT EXISTS dismissed_suggestion (kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (kind, key))`]
+  [`CREATE TABLE IF NOT EXISTS dismissed_suggestion (kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (kind, key))`],
+  // Zeitraum-Notiz des Nutzers je (Werk, Rolle, Sprecher), z. B. „Staffel 1–4“.
+  [
+    `CREATE TABLE IF NOT EXISTS role_note (work_id INTEGER NOT NULL, character_id INTEGER NOT NULL,
+      speaker_id INTEGER NOT NULL, note TEXT NOT NULL, PRIMARY KEY (work_id, character_id, speaker_id))`
+  ]
 ];
 
 /** Bringt die Datenbank auf den aktuellen Schemastand; idempotent. */

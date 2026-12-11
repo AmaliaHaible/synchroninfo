@@ -5,7 +5,7 @@ import type { SourceAdapter, SourceId, WorkKind } from '$lib/sources/types';
 import { parseSourceUrl, sourceLabel, workKindLabel } from '$lib/sources/urls';
 import { normName, searchText } from '$lib/text/normalize';
 import { applyOverride, cleanupOrphans, overrideKey } from './importer';
-import { reassignScope, resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
+import { moveRoleNote, reassignScope, resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
 import type { Scope } from './types';
 
 export interface NewWork {
@@ -60,10 +60,11 @@ export async function createWork(db: Db, w: NewWork): Promise<number> {
   return r.lastInsertId;
 }
 
-/** Löscht ein Werk samt Zuordnungen, Credits, Overrides und den Daten seines w:-Scopes. */
+/** Löscht ein Werk samt Zuordnungen, Credits, Overrides, Notizen und den Daten seines w:-Scopes. */
 export async function deleteWork(db: Db, workId: number): Promise<void> {
   const scope = `w:${workId}`;
   await db.execute('DELETE FROM credit_override WHERE work_id = ?', [workId]);
+  await db.execute('DELETE FROM role_note WHERE work_id = ?', [workId]);
   await db.execute('DELETE FROM credit WHERE work_id = ?', [workId]);
   await db.execute('DELETE FROM source_mapping WHERE work_id = ?', [workId]);
   await db.execute('DELETE FROM work WHERE id = ?', [workId]);
@@ -320,6 +321,18 @@ export async function renameCharacter(db: Db, characterId: number, newName: stri
       'INSERT OR IGNORE INTO known_role (character_id, speaker_id) SELECT ?, speaker_id FROM known_role WHERE character_id = ?',
       [targetId, characterId]
     );
+    const notes = await db.select<{ work_id: number; speaker_id: number }>(
+      'SELECT work_id, speaker_id FROM role_note WHERE character_id = ?',
+      [characterId]
+    );
+    for (const n of notes) {
+      await moveRoleNote(
+        db,
+        n.work_id,
+        { characterId, speakerId: n.speaker_id },
+        { characterId: targetId, speakerId: n.speaker_id }
+      );
+    }
     await db.execute(
       'UPDATE character SET image_url = (SELECT image_url FROM character WHERE id = ?) WHERE id = ? AND image_url IS NULL',
       [characterId, targetId]
@@ -353,6 +366,30 @@ async function repointRules(db: Db, scope: Scope, oldNorm: string, newName: stri
       await db.execute('UPDATE rename_rule SET to_name = ? WHERE id = ?', [newName, rule.id]);
     }
   }
+}
+
+/** Zeitraum-Notiz zu (Werk, Rolle, Sprecher) setzen; getrimmt, leer oder null löscht sie. */
+export async function setRoleNote(
+  db: Db,
+  workId: number,
+  characterId: number,
+  speakerId: number,
+  note: string | null
+): Promise<void> {
+  const text = note?.trim() ?? '';
+  if (text === '') {
+    await db.execute('DELETE FROM role_note WHERE work_id = ? AND character_id = ? AND speaker_id = ?', [
+      workId,
+      characterId,
+      speakerId
+    ]);
+    return;
+  }
+  await db.execute(
+    `INSERT INTO role_note (work_id, character_id, speaker_id, note) VALUES (?, ?, ?, ?)
+     ON CONFLICT (work_id, character_id, speaker_id) DO UPDATE SET note = excluded.note`,
+    [workId, characterId, speakerId, text]
+  );
 }
 
 export async function setKnown(db: Db, characterId: number, speakerId: number, known: boolean): Promise<void> {
@@ -554,7 +591,10 @@ async function setRowOverride(
 
 // ---------- Sprecher ----------
 
-/** Führt mergeId in keepId zusammen: Refs, Credits, „kenne ich“ und Overrides wandern, dann wird mergeId gelöscht. */
+/**
+ * Führt mergeId in keepId zusammen: Refs, Credits, „kenne ich“, Notizen und Overrides wandern, dann wird mergeId
+ * gelöscht. Hat keepId schon eine Notiz zu derselben Rolle im selben Werk, wird die andere angefügt.
+ */
 export async function mergeSpeakers(db: Db, keepId: number, mergeId: number): Promise<void> {
   if (keepId === mergeId) return;
   await db.execute('UPDATE speaker_ref SET speaker_id = ? WHERE speaker_id = ?', [keepId, mergeId]);
@@ -565,6 +605,18 @@ export async function mergeSpeakers(db: Db, keepId: number, mergeId: number): Pr
     [keepId, mergeId]
   );
   await db.execute('DELETE FROM known_role WHERE speaker_id = ?', [mergeId]);
+  const notes = await db.select<{ work_id: number; character_id: number }>(
+    'SELECT work_id, character_id FROM role_note WHERE speaker_id = ?',
+    [mergeId]
+  );
+  for (const n of notes) {
+    await moveRoleNote(
+      db,
+      n.work_id,
+      { characterId: n.character_id, speakerId: mergeId },
+      { characterId: n.character_id, speakerId: keepId }
+    );
+  }
   await db.execute('DELETE FROM speaker WHERE id = ?', [mergeId]);
 }
 

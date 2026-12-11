@@ -17,7 +17,8 @@ const TABLES = [
   'known_role',
   'tvdb_list',
   'tvdb_list_member',
-  'dismissed_suggestion'
+  'dismissed_suggestion',
+  'role_note'
 ];
 
 describe('schema', () => {
@@ -26,7 +27,7 @@ describe('schema', () => {
     const rows = await db.select<{ name: string }>("select name from sqlite_master where type='table'");
     const names = rows.map((r) => r.name);
     for (const t of TABLES) expect(names).toContain(t);
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(16);
     const idx = await db.select<{ name: string }>("select name from sqlite_master where type='index' and name = 'speaker_norm'");
     expect(idx).toHaveLength(1);
   });
@@ -59,12 +60,23 @@ describe('schema', () => {
     ]);
   });
 
+  it('migration 6 adds role_note', async () => {
+    const db = await createTestDb();
+    const cols = await db.select<{ name: string; pk: number; notnull: number }>('PRAGMA table_info(role_note)');
+    expect(cols.map((c) => [c.name, c.pk, c.notnull])).toEqual([
+      ['work_id', 1, 1],
+      ['character_id', 2, 1],
+      ['speaker_id', 3, 1],
+      ['note', 0, 1]
+    ]);
+  });
+
   it('migrate is idempotent', async () => {
     const db = await createTestDb();
     await expect(migrate(db)).resolves.toBeUndefined();
     await expect(migrate(db)).resolves.toBeUndefined();
     const rows = await db.select<{ user_version: number }>('PRAGMA user_version');
-    expect(rows[0].user_version).toBe(5);
+    expect(rows[0].user_version).toBe(6);
   });
 
   it('execute returns lastInsertId', async () => {
