@@ -61,6 +61,17 @@ describe('resolveSpeaker', () => {
     expect(await db.select('SELECT id FROM speaker_ref')).toHaveLength(2);
   });
 
+  it('same-source homonyms stay separate', async () => {
+    const db = await createTestDb();
+    const a = await resolveSpeaker(db, 'Max Muster', 'https://www.synchronkartei.de/sprecher/1', 'synchronkartei');
+    const b = await resolveSpeaker(db, 'Max Muster', 'https://www.synchronkartei.de/sprecher/2', 'synchronkartei');
+    expect(b).not.toBe(a);
+    const c = await resolveSpeaker(db, 'Max Muster', 'https://www.anisearch.de/person/3', 'anisearch');
+    expect(c).toBe(Math.min(a, b));
+    expect(await db.select('SELECT id FROM speaker')).toHaveLength(2);
+    expect(await db.select('SELECT id FROM speaker_ref')).toHaveLength(3);
+  });
+
   it('without url matches by name (smallest id) or creates', async () => {
     const db = await createTestDb();
     const a = await resolveSpeaker(db, 'Anna Ärger', null, 'spielestimmen');
@@ -130,6 +141,39 @@ describe('reassignScope', () => {
     expect(await db.select('SELECT character_id FROM credit')).toEqual([{ character_id: kept }, { character_id: kept }]);
     expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
       { character_id: kept, speaker_id: s }
+    ]);
+  });
+
+  async function splitSetup(rolesToB: number, rolesToC: number) {
+    const db = await createTestDb();
+    const s = await resolveSpeaker(db, 'Mario Hassert', null, 'synchronkartei');
+    const w = await insertWork(db, 1);
+    const b = await resolveCharacter(db, 'c:1', 'Professor Layton');
+    const c = await resolveCharacter(db, 'c:1', 'Layton jung');
+    const a = await resolveCharacter(db, 'c:1', 'Hershel Layton');
+    // Credits so angelegt, dass zuerst einer an C geht (prüft, dass nicht die Reihenfolge entscheidet).
+    for (let i = 0; i < rolesToC; i++) await insertCredit(db, w, a, s, 'Hershel jung');
+    for (let i = 0; i < rolesToB; i++) await insertCredit(db, w, a, s, 'Hershel Layton');
+    await db.execute('INSERT INTO known_role (character_id, speaker_id) VALUES (?, ?)', [a, s]);
+    await db.execute("INSERT INTO rename_rule (scope, from_norm, to_name) VALUES ('c:1', 'hershel layton', 'Professor Layton')");
+    await db.execute("INSERT INTO rename_rule (scope, from_norm, to_name) VALUES ('c:1', 'hershel jung', 'Layton jung')");
+    await reassignScope(db, 'c:1');
+    return { db, a, b, c, s };
+  }
+
+  it('known_role goes to the character with the majority of former credits', async () => {
+    const { db, a, c, s } = await splitSetup(1, 2);
+    expect(await db.select('SELECT id FROM character WHERE id = ?', [a])).toEqual([]);
+    expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
+      { character_id: c, speaker_id: s }
+    ]);
+  });
+
+  it('majority tie goes to the smallest character id', async () => {
+    const { db, b, c, s } = await splitSetup(1, 1);
+    expect(b).toBeLessThan(c);
+    expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
+      { character_id: b, speaker_id: s }
     ]);
   });
 

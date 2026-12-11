@@ -18,9 +18,15 @@ export async function resolveSpeaker(db: Db, name: string, url: string | null, s
     if (byUrl.length > 0) return byUrl[0].speaker_id;
   }
   const norm = normName(name);
+  // Kandidaten mit gleichem Namen, außer solchen, die dieselbe Quelle schon unter anderer URL führt
+  // (dann sind es laut Quelle verschiedene Personen).
   const byName = await db.select<{ id: number }>(
-    'SELECT id FROM speaker WHERE norm_name = ? ORDER BY id LIMIT 1',
-    [norm]
+    url == null
+      ? 'SELECT id FROM speaker WHERE norm_name = ? ORDER BY id LIMIT 1'
+      : `SELECT id FROM speaker s WHERE norm_name = ?
+         AND NOT EXISTS (SELECT 1 FROM speaker_ref r WHERE r.speaker_id = s.id AND r.source = ? AND r.url <> ?)
+         ORDER BY id LIMIT 1`,
+    url == null ? [norm] : [norm, source, url]
   );
   const id =
     byName.length > 0
