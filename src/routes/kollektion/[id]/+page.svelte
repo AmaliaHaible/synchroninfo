@@ -30,6 +30,18 @@
 
   const WORK_SORT_STORAGE_KEY = 'synchroninfo.collection.workSort';
   const ROLE_SORT_STORAGE_KEY = 'synchroninfo.collection.roleSort';
+  const COLLAPSED_STORAGE_KEY = 'synchroninfo.collection.collapsed';
+
+  type Collapsible = 'works' | 'missing';
+
+  function readSavedCollapsed(): Record<Collapsible, boolean> {
+    try {
+      const raw = JSON.parse(localStorage.getItem(COLLAPSED_STORAGE_KEY) ?? '{}');
+      return { works: raw?.works === true, missing: raw?.missing === true };
+    } catch {
+      return { works: false, missing: false };
+    }
+  }
 
   const dateFormatter = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium',
@@ -143,6 +155,16 @@
   let renameCharError = $state<string | null>(null);
   let busyKnownKey = $state<string | null>(null);
   let roleSort = $state<RoleSort>(readSavedRoleSort());
+  let collapsed = $state<Record<Collapsible, boolean>>(readSavedCollapsed());
+
+  function toggleSection(key: Collapsible) {
+    collapsed[key] = !collapsed[key];
+    try {
+      localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(collapsed));
+    } catch {
+      // ignorieren
+    }
+  }
 
   // Nach Rolle: Hauptrollen zuerst, sonst alphabetisch (Reihenfolge der Abfrage).
   const sortedCharacters = $derived.by(() => {
@@ -629,7 +651,15 @@
   <section class="section">
     <div class="section-heading works-head">
       <h2 class="section-title">
-        Werke <span class="badge num">{view.works.length}</span>
+        <button
+          type="button"
+          class="collapse-toggle"
+          aria-expanded={!collapsed.works}
+          onclick={() => toggleSection('works')}
+        >
+          <span class="chevron" class:is-collapsed={collapsed.works} aria-hidden="true">▾</span>
+          Werke
+        </button> <span class="badge num">{view.works.length}</span>
       </h2>
       {#if view.works.length > 0}
         <div class="sort-toggle" role="group" aria-label="Werke sortieren">
@@ -655,6 +685,8 @@
         </div>
       {/if}
     </div>
+
+    {#if !collapsed.works}
 
     {#if view.works.length === 0}
       <p class="muted">Diese Kollektion enthält noch keine Werke.</p>
@@ -773,13 +805,22 @@
         {/if}
       {/if}
     </div>
+    {/if}
   </section>
 
   <!-- Noch nicht importiert -->
   <section class="section">
     <div class="section-heading missing-head">
       <h2 class="section-title">
-        Noch nicht importiert
+        <button
+          type="button"
+          class="collapse-toggle"
+          aria-expanded={!collapsed.missing}
+          onclick={() => toggleSection('missing')}
+        >
+          <span class="chevron" class:is-collapsed={collapsed.missing} aria-hidden="true">▾</span>
+          Noch nicht importiert
+        </button>
         {#if hasTvdbRefs && (missingLoading || missingComplete || cachedMissing.length > 0)}
           <span class="badge num">{displayedMissing.length}</span>
         {/if}
@@ -802,6 +843,8 @@
         </div>
       {/if}
     </div>
+
+    {#if !collapsed.missing}
 
     {#if missingApiKey}
       <div class="notice-box" role="alert">
@@ -874,6 +917,7 @@
       <p class="muted">
         Alle Einträge der verknüpften TVDB-Liste sind bereits lokal vorhanden.
       </p>
+    {/if}
     {/if}
   </section>
 
@@ -1122,6 +1166,29 @@
     align-items: center;
     flex-wrap: wrap;
     padding-bottom: 0.35rem;
+  }
+
+  .collapse-toggle {
+    all: unset;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font: inherit;
+  }
+
+  .collapse-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .chevron {
+    display: inline-block;
+    transition: transform 0.12s ease;
+  }
+
+  .chevron.is-collapsed {
+    transform: rotate(-90deg);
   }
 
   .section-title {
