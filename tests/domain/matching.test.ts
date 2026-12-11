@@ -1,12 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  commitAdd,
-  findSourceCandidates,
-  prepareAdd,
-  WorkExistsError
-} from '$lib/domain/matching';
+import { commitAdd, findSourceCandidates, prepareAdd, WorkExistsError } from '$lib/domain/matching';
 import { createCollection, createWork } from '$lib/domain/works';
 import type { MetaHit, MetaList, TvdbClient } from '$lib/meta/tvdb';
 import type { Wikidata } from '$lib/meta/wikidata';
@@ -115,7 +110,14 @@ function fakeExtra(anisearchId: string | null) {
       throw new Error('unused');
     },
     async fetchWorkInfo(url: string) {
-      return { title: 'Professor Layton und die ewige Diva', year: 2009, versionLabel: null, credits: [], kind: 'film', anisearchId: url.split('/').pop() };
+      return {
+        title: 'Professor Layton und die ewige Diva',
+        year: 2009,
+        versionLabel: null,
+        credits: [],
+        kind: 'film',
+        anisearchId: url.split('/').pop()
+      };
     },
     async related() {
       return [];
@@ -436,16 +438,51 @@ describe('commitAdd', () => {
   });
 });
 
+describe('commitAdd kind check', () => {
+  it('skips mappings whose candidate kind differs from the work kind', async () => {
+    const db = await createTestDb();
+    const fetched: string[] = [];
+    const anisearch: SourceAdapter = {
+      ...fakeAdapter([]),
+      id: 'anisearch',
+      async fetchWork(u) {
+        fetched.push(u);
+        return fakeAdapter([]).fetchWork(u);
+      }
+    };
+    const { workId, results } = await commitAdd(db, { synchronkartei: fakeAdapter([]), anisearch }, hit('100'), {
+      mappings: [
+        { source: 'anisearch', url: 'https://www.anisearch.de/anime/1', versionLabel: null, kind: 'serie' },
+        { source: 'anisearch', url: 'https://www.anisearch.de/anime/2', versionLabel: null, kind: 'film' },
+        { source: 'synchronkartei', url: `${BASE}/film/12006`, versionLabel: null }
+      ],
+      collection: null,
+      seen: false
+    });
+    expect(results).toHaveLength(2);
+    expect(fetched).toEqual(['https://www.anisearch.de/anime/2']);
+    expect(await db.select('SELECT url FROM source_mapping WHERE work_id = ? ORDER BY id', [workId])).toEqual([
+      { url: 'https://www.anisearch.de/anime/2' },
+      { url: `${BASE}/film/12006` }
+    ]);
+  });
+});
+
 describe('commitAdd (seen, release date, new collection)', () => {
   const adapters = { synchronkartei: fakeAdapter([]) };
 
   it('sets seen and releaseDate from hit', async () => {
     const db = await createTestDb();
-    const { workId } = await commitAdd(db, adapters, { ...hit('100'), releaseDate: '2008-04-30' }, {
-      mappings: [],
-      collection: null,
-      seen: true
-    });
+    const { workId } = await commitAdd(
+      db,
+      adapters,
+      { ...hit('100'), releaseDate: '2008-04-30' },
+      {
+        mappings: [],
+        collection: null,
+        seen: true
+      }
+    );
     const [w] = await db.select<{ seen: number; release_date: string | null }>(
       'SELECT seen, release_date FROM work WHERE id = ?',
       [workId]

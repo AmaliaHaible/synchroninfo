@@ -694,7 +694,8 @@
         mappings.push({
           source: c.source,
           url: c.url,
-          versionLabel: c.versionLabel
+          versionLabel: c.versionLabel,
+          kind: c.kind
         });
       }
     }
@@ -1212,7 +1213,9 @@
 
                 {#if match.error}
                   <div class="error-box" role="alert">
-                    Suche bei {sourceLabel(match.source)} fehlgeschlagen: {match.error}
+                    {match.source === 'anisearch'
+                      ? 'aniSearch-Nachschlagen (Wikidata) fehlgeschlagen'
+                      : `Suche bei ${sourceLabel(match.source)} fehlgeschlagen`}: {match.error}
                   </div>
                 {/if}
 

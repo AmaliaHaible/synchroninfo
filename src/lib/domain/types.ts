@@ -64,6 +64,8 @@ export interface WorkView {
     versionLabel: string | null;
     lastFetchedAt: string | null;
     lastError: string | null;
+    /** Anzahl der gescrapten Credits dieser Zuordnung. */
+    creditCount: number;
   }[];
   credits: {
     id: number;

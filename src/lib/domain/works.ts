@@ -100,16 +100,18 @@ export async function addMapping(
   return r.lastInsertId;
 }
 
+type CheckAdapters = Partial<Record<SourceId, SourceAdapter>> & { anisearch?: AnisearchAdapter };
+
 /**
  * Prüft eine vom Nutzer eingegebene Quell-URL gegen das Werk (Quelle unterstützt die Art, aniSearch-Art passt,
- * URL noch nicht zugeordnet) und legt dann die Zuordnung an. Importieren bleibt Sache des Aufrufers.
+ * URL noch nicht zugeordnet). Schreibt nichts; ruft für aniSearch die Werkseite ab, gehört also nicht in serialize().
  */
-export async function addMappingChecked(
+export async function checkSourceUrl(
   db: Db,
-  adapters: Partial<Record<SourceId, SourceAdapter>> & { anisearch?: AnisearchAdapter },
+  adapters: CheckAdapters,
   workId: number,
   input: string
-): Promise<{ mappingId: number } | { error: string }> {
+): Promise<{ source: SourceId; url: string } | { error: string }> {
   const parsed = parseSourceUrl(input);
   if (!parsed.ok) return { error: parsed.error };
   const rows = await db.select<{ type: WorkKind }>('SELECT type FROM work WHERE id = ?', [workId]);
@@ -139,7 +141,19 @@ export async function addMappingChecked(
     }
   }
 
-  return { mappingId: await addMapping(db, workId, parsed.source, parsed.url) };
+  return { source: parsed.source, url: parsed.url };
+}
+
+/** checkSourceUrl und danach die Zuordnung anlegen. Importieren bleibt Sache des Aufrufers. */
+export async function addMappingChecked(
+  db: Db,
+  adapters: CheckAdapters,
+  workId: number,
+  input: string
+): Promise<{ mappingId: number } | { error: string }> {
+  const checked = await checkSourceUrl(db, adapters, workId, input);
+  if ('error' in checked) return checked;
+  return { mappingId: await addMapping(db, workId, checked.source, checked.url) };
 }
 
 /** Entfernt eine Zuordnung samt ihrer gescrapten Credits; „meine Fassung“ wird ggf. zurückgesetzt. */

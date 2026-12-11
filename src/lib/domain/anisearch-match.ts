@@ -27,7 +27,21 @@ export async function findAnisearchCandidates(
     const hitId = await wikidata.anisearchIdFor(work.tvdbKind, work.tvdbId);
     if (hitId == null) return { source: 'anisearch', candidates, autoPicked, error: null };
 
-    const info = await anisearch.fetchWorkInfo(animeUrl(hitId));
+    let info: Awaited<ReturnType<AnisearchAdapter['fetchWorkInfo']>>;
+    try {
+      info = await anisearch.fetchWorkInfo(animeUrl(hitId));
+    } catch (e) {
+      // Die Wikidata-Verknüpfung bleibt nutzbar: ungeprüft und nicht vorgewählt anbieten.
+      candidates.push({
+        source: 'anisearch',
+        url: animeUrl(hitId),
+        title: `aniSearch #${hitId}`,
+        year: null,
+        kind: work.kind,
+        versionLabel: null
+      });
+      return { source: 'anisearch', candidates, autoPicked, error: errorMessage(e) };
+    }
     const hit: SourceCandidate = {
       source: 'anisearch',
       url: animeUrl(hitId),

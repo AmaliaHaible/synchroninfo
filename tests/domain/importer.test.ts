@@ -389,9 +389,7 @@ describe('importMapping title and game metadata', () => {
     const db = await createTestDb();
     const { mappingId } = await setup(db);
     await importMapping(db, { synchronkartei: fakeAdapter(page(THREE)) }, mappingId);
-    const [m] = await db.select<{ title: string | null }>('SELECT title FROM source_mapping WHERE id = ?', [
-      mappingId
-    ]);
+    const [m] = await db.select<{ title: string | null }>('SELECT title FROM source_mapping WHERE id = ?', [mappingId]);
     expect(m.title).toBe('Werk');
   });
 
@@ -405,6 +403,22 @@ describe('importMapping title and game metadata', () => {
       release_date: '2012-10-26',
       original_title: 'XEL Original'
     });
+  });
+
+  it('a failure while filling game fields does not mark the import failed', async () => {
+    const db = await createTestDb();
+    const { workId, mappingId } = await setupGame(db);
+    const failing: Db = {
+      select: (sql, params) => db.select(sql, params),
+      execute: async (sql, params) => {
+        if (sql.startsWith('UPDATE work SET year')) throw new Error('disk full');
+        return db.execute(sql, params);
+      }
+    };
+    const r = await importMapping(failing, { spielestimmen: gameAdapter(GAME_PAGE) }, mappingId);
+    expect(r).toMatchObject({ credits: 3, error: null });
+    expect(await lastError(db, mappingId)).toBeNull();
+    expect(await credits(db, workId)).toHaveLength(3);
   });
 
   it('game import never overwrites work fields', async () => {
@@ -425,11 +439,7 @@ describe('importMapping title and game metadata', () => {
   it('non-game import leaves work fields alone', async () => {
     const db = await createTestDb();
     const { workId, mappingId } = await setup(db);
-    await importMapping(
-      db,
-      { synchronkartei: fakeAdapter({ ...GAME_PAGE, versionLabel: 'Kinofassung' }) },
-      mappingId
-    );
+    await importMapping(db, { synchronkartei: fakeAdapter({ ...GAME_PAGE, versionLabel: 'Kinofassung' }) }, mappingId);
     expect(await workFields(db, workId)).toEqual({ year: null, release_date: null, original_title: null });
   });
 });

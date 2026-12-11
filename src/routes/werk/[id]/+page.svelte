@@ -10,7 +10,7 @@
   import {
     addManualCredit,
     addMapping,
-    addMappingChecked,
+    checkSourceUrl,
     createCollection,
     deleteManualCredit,
     deleteWork,
@@ -398,8 +398,13 @@
     };
   }
 
+  /** aniSearch-Zuordnung erfolgreich geladen, aber ohne deutsche Besetzung. */
+  function noAnisearchDub(m: WorkView['mappings'][number]): boolean {
+    return m.source === 'anisearch' && m.lastFetchedAt != null && m.lastError == null && m.creditCount === 0;
+  }
+
   async function onRefresh() {
-    if (workId == null || refreshing) return;
+    if (workId == null || refreshing || anisearchImporting || anisearchUrlAdding) return;
     const id = workId;
     const hadReleaseDate = view?.work.release_date != null;
     actionError = null;
@@ -464,13 +469,18 @@
 
     addingUrl = true;
     try {
-      const outcome = await serialize(async () => {
-        const { db, adapters } = await getServices();
-        const added = await addMappingChecked(db, adapters, id, rawInput);
-        if ('error' in added) return { ok: false as const, error: added.error };
-        const result = await importMapping(db, adapters, added.mappingId);
-        return { ok: true as const, result };
-      });
+      // Prüfen (inkl. aniSearch-Abruf) schreibt nichts und läuft daher außerhalb von serialize().
+      const { db: checkDb, adapters: checkAdapters } = await getServices();
+      const checked = await checkSourceUrl(checkDb, checkAdapters, id, rawInput);
+      const outcome =
+        'error' in checked
+          ? { ok: false as const, error: checked.error }
+          : await serialize(async () => {
+              const { db, adapters } = await getServices();
+              const mappingId = await addMapping(db, id, checked.source, checked.url);
+              const result = await importMapping(db, adapters, mappingId);
+              return { ok: true as const, result };
+            });
 
       if (!outcome.ok) {
         newUrlError = outcome.error;
@@ -655,13 +665,18 @@
 
     anisearchUrlAdding = true;
     try {
-      const outcome = await serialize(async () => {
-        const { db, adapters } = await getServices();
-        const added = await addMappingChecked(db, adapters, id, rawInput);
-        if ('error' in added) return { ok: false as const, error: added.error };
-        const result = await importMapping(db, adapters, added.mappingId);
-        return { ok: true as const, result };
-      });
+      // Prüfen (inkl. aniSearch-Abruf) schreibt nichts und läuft daher außerhalb von serialize().
+      const { db: checkDb, adapters: checkAdapters } = await getServices();
+      const checked = await checkSourceUrl(checkDb, checkAdapters, id, rawInput);
+      const outcome =
+        'error' in checked
+          ? { ok: false as const, error: checked.error }
+          : await serialize(async () => {
+              const { db, adapters } = await getServices();
+              const mappingId = await addMapping(db, id, checked.source, checked.url);
+              const result = await importMapping(db, adapters, mappingId);
+              return { ok: true as const, result };
+            });
 
       if (!outcome.ok) {
         anisearchUrlError = outcome.error;
@@ -681,7 +696,7 @@
   }
 
   async function onRemoveMapping(mappingId: number) {
-    if (workId == null || busyMappingId != null) return;
+    if (workId == null || busyMappingId != null || anisearchImporting || anisearchUrlAdding) return;
     const id = workId;
     actionError = null;
     statusMessage = null;
@@ -1115,7 +1130,10 @@
           type="button"
           class="primary sm"
           onclick={onRefresh}
-          disabled={refreshing || (view.mappings.length === 0 && !canBackfillReleaseDate)}
+          disabled={refreshing ||
+            anisearchImporting ||
+            anisearchUrlAdding ||
+            (view.mappings.length === 0 && !canBackfillReleaseDate)}
         >
           {refreshing ? 'Aktualisiere …' : 'Aktualisieren'}
         </button>
@@ -1206,7 +1224,7 @@
               type="button"
               class="sm danger"
               onclick={() => onRemoveMapping(m.id)}
-              disabled={busyMappingId === m.id}
+              disabled={busyMappingId === m.id || anisearchImporting || anisearchUrlAdding}
             >
               {busyMappingId === m.id ? 'Entferne …' : 'Wirklich entfernen'}
             </button>
@@ -1223,7 +1241,7 @@
               type="button"
               class="sm danger"
               onclick={() => (confirmRemoveMappingId = m.id)}
-              disabled={busyMappingId != null}
+              disabled={busyMappingId != null || anisearchImporting || anisearchUrlAdding}
             >
               Entfernen
             </button>
@@ -1233,6 +1251,9 @@
           <div class="inline-error small compact-source-error" role="alert">
             Fehler: {m.lastError}
           </div>
+        {/if}
+        {#if noAnisearchDub(m)}
+          <div class="muted small">keine deutsche Synchro auf aniSearch</div>
         {/if}
       </div>
     {:else}
@@ -1274,6 +1295,9 @@
                 {#if m.lastError}
                   <div class="inline-error small" role="alert">Fehler: {m.lastError}</div>
                 {/if}
+                {#if noAnisearchDub(m)}
+                  <div class="muted small">keine deutsche Synchro auf aniSearch</div>
+                {/if}
               </td>
               {#if hasMultipleVersions}
                 <td>{m.source === 'synchronkartei' ? (m.versionLabel ?? '–') : '–'}</td>
@@ -1306,7 +1330,7 @@
                       type="button"
                       class="sm danger"
                       onclick={() => onRemoveMapping(m.id)}
-                      disabled={busyMappingId === m.id}
+                      disabled={busyMappingId === m.id || anisearchImporting || anisearchUrlAdding}
                     >
                       {busyMappingId === m.id ? 'Entferne …' : 'Wirklich entfernen'}
                     </button>
@@ -1324,7 +1348,7 @@
                     type="button"
                     class="sm danger"
                     onclick={() => (confirmRemoveMappingId = m.id)}
-                    disabled={busyMappingId != null}
+                    disabled={busyMappingId != null || anisearchImporting || anisearchUrlAdding}
                   >
                     Entfernen
                   </button>

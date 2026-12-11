@@ -26,7 +26,8 @@ export interface AddPlan {
 }
 
 export interface AddChoice {
-  mappings: { source: SourceId; url: string; versionLabel: string | null }[];
+  /** `kind`: Art des Quell-Eintrags, falls bekannt; passt sie nicht zum Werk, wird die Zuordnung übersprungen. */
+  mappings: { source: SourceId; url: string; versionLabel: string | null; kind?: WorkKind | null }[];
   collection: { existingId: number } | { tvdbList: MetaList } | { newName: string } | null;
   seen: boolean;
 }
@@ -203,7 +204,11 @@ export async function commitAdd(
   await applyCollectionChoice(db, workId, choice.collection);
 
   const mappingIds: number[] = [];
-  for (const m of choice.mappings) mappingIds.push(await addMapping(db, workId, m.source, m.url, m.versionLabel));
+  const kind = kindOf(hit);
+  for (const m of choice.mappings) {
+    if (m.kind != null && m.kind !== kind) continue;
+    mappingIds.push(await addMapping(db, workId, m.source, m.url, m.versionLabel));
+  }
 
   const results: ImportResult[] = [];
   for (const id of mappingIds) results.push(await importMapping(db, adapters, id));

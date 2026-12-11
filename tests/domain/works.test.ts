@@ -6,6 +6,7 @@ import {
   addManualCredit,
   addMapping,
   addMappingChecked,
+  checkSourceUrl,
   createCollection,
   createWork,
   deleteManualCredit,
@@ -645,6 +646,57 @@ describe('row actions', () => {
     await setRowMain(db, view.rows[0].creditIds, false);
     expect((await credits(db, workId)).map((r) => r.is_main)).toEqual([0, 0, 0, 0]);
   });
+
+  it('row overrides carry over to a newly added source', async () => {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      [URL1]: page([credit('Ernest', 'Alexander Merbeth', 1), credit('Flora', 'Gabrielle Pietermann', 2, true)]),
+      [ANI_URL]: page([
+        aniCredit('Ernest', 'Alexander Merbeth', 1, true),
+        aniCredit('Flora', 'Gabrielle Pietermann', 2, true)
+      ])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    let view = (await getWorkView(db, workId))!;
+    const row = (name: string) => view.rows.find((r) => r.characterName === name)!;
+    await setRowHidden(db, row('Ernest').creditIds, true);
+    await setRowMain(db, row('Flora').creditIds, false);
+
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    expect((await importMapping(db, adapters, ani)).error).toBeNull();
+    view = (await getWorkView(db, workId))!;
+    const summary = () =>
+      view.rows
+        .map((r) => [r.characterName, r.hidden, r.isMain, r.sources])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    expect(summary()).toEqual([
+      ['Ernest', true, true, ['synchronkartei', 'anisearch']],
+      ['Flora', false, false, ['synchronkartei', 'anisearch']]
+    ]);
+    expect(view.mappings.map((m) => m.creditCount)).toEqual([2, 2]);
+
+    await refreshWork(db, adapters, workId);
+    view = (await getWorkView(db, workId))!;
+    expect(summary()).toEqual([
+      ['Ernest', true, true, ['synchronkartei', 'anisearch']],
+      ['Flora', false, false, ['synchronkartei', 'anisearch']]
+    ]);
+  });
+
+  it('a speaker-only override is not copied to a new source', async () => {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      [URL1]: page([credit('Ernest', 'Alexander Merbeth', 1)]),
+      [ANI_URL]: page([aniCredit('Ernest', 'Alexander Merbeth', 1, true)])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    const [c] = await credits(db, workId);
+    await setCreditOverride(db, c.id, { speakerId: c.speaker_id });
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    await importMapping(db, adapters, ani);
+    expect(await db.select('SELECT source FROM credit_override')).toEqual([{ source: 'synchronkartei' }]);
+    expect((await getWorkView(db, workId))!.rows.map((r) => r.isMain)).toEqual([true]);
+  });
 });
 
 describe('mappings and deletion', () => {
@@ -765,6 +817,19 @@ describe('addMappingChecked', () => {
     };
   }
 
+  it('checkSourceUrl validates (incl. aniSearch kind) without writing', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'Film' });
+    const { adapters, infoCalls } = checkedAdapters('film');
+    expect(await checkSourceUrl(db, adapters, workId, 'https://www.anisearch.de/anime/5316,professor-layton')).toEqual({
+      source: 'anisearch',
+      url: 'https://www.anisearch.de/anime/5316'
+    });
+    expect(infoCalls).toEqual(['https://www.anisearch.de/anime/5316']);
+    expect(await checkSourceUrl(db, adapters, workId, 'kein link')).toHaveProperty('error');
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
+  });
+
   it('rejects spielestimmen URL on a film', async () => {
     const db = await createTestDb();
     const workId = await createWork(db, { type: 'film', title: 'Film' });
@@ -788,7 +853,9 @@ describe('addMappingChecked', () => {
     const db = await createTestDb();
     const workId = await createWork(db, { type: 'film', title: 'Film' });
     const { adapters } = checkedAdapters('film');
-    expect(await addMappingChecked(db, adapters, workId, 'https://www.synchronkartei.de/serie/1')).toHaveProperty('error');
+    expect(await addMappingChecked(db, adapters, workId, 'https://www.synchronkartei.de/serie/1')).toHaveProperty(
+      'error'
+    );
     expect(await addMappingChecked(db, adapters, workId, 'kein link')).toHaveProperty('error');
     expect(await db.select('SELECT id FROM source_mapping')).toEqual([]);
   });

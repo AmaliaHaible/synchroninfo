@@ -243,8 +243,11 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
     version_label: string | null;
     last_fetched_at: string | null;
     last_error: string | null;
+    credit_count: number;
   }>(
-    'SELECT id, source, url, title, version_label, last_fetched_at, last_error FROM source_mapping WHERE work_id = ? ORDER BY id',
+    `SELECT m.id, m.source, m.url, m.title, m.version_label, m.last_fetched_at, m.last_error,
+       (SELECT COUNT(*) FROM credit c WHERE c.mapping_id = m.id) AS credit_count
+     FROM source_mapping m WHERE m.work_id = ? ORDER BY m.id`,
     [workId]
   );
 
@@ -283,7 +286,8 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
       title: m.title,
       versionLabel: m.version_label,
       lastFetchedAt: m.last_fetched_at,
-      lastError: m.last_error
+      lastError: m.last_error,
+      creditCount: Number(m.credit_count)
     })),
     credits: credits.map((c) => ({
       id: c.id,
@@ -463,12 +467,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
  * Alle Wortteile der Anfrage müssen (normalisiert) im Suchfeld vorkommen; Sprecher, Rollen, Werke, Kollektionen.
  * Mit `kinds` werden nur diese Arten abgefragt (sonst können frühere Arten das Limit aufbrauchen).
  */
-export async function searchAll(
-  db: Db,
-  query: string,
-  limit = 50,
-  kinds?: SearchHit['kind'][]
-): Promise<SearchHit[]> {
+export async function searchAll(db: Db, query: string, limit = 50, kinds?: SearchHit['kind'][]): Promise<SearchHit[]> {
   const parts = normName(query)
     .split(' ')
     .filter((p) => p !== '');

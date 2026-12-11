@@ -86,7 +86,11 @@ describe('findAnisearchCandidates', () => {
 
   it('does not autopick a hit of another kind', async () => {
     const { adapter } = fakeAnisearch();
-    const r = await findAnisearchCandidates(fakeWikidata('17452'), adapter, { ...WORK, kind: 'film', tvdbKind: 'movie' });
+    const r = await findAnisearchCandidates(fakeWikidata('17452'), adapter, {
+      ...WORK,
+      kind: 'film',
+      tvdbKind: 'movie'
+    });
     expect(r.candidates.map((c) => c.url)[0]).toBe(url('17452'));
     expect(r.autoPicked).toEqual([]);
   });
@@ -109,6 +113,30 @@ describe('findAnisearchCandidates', () => {
     expect(r.error).toBe('aniSearch down');
     expect(r.candidates.map((c) => c.url)).toEqual([url('17452')]);
     expect(r.autoPicked.map((c) => c.url)).toEqual([url('17452')]);
+  });
+
+  it('work info failing → hit offered unchecked with error', async () => {
+    const { adapter, relatedCalls } = fakeAnisearch();
+    (adapter as { fetchWorkInfo: AnisearchAdapter['fetchWorkInfo'] }).fetchWorkInfo = async () => {
+      throw new Error('aniSearch down');
+    };
+    const r = await findAnisearchCandidates(fakeWikidata('17452'), adapter, WORK);
+    expect(r).toEqual({
+      source: 'anisearch',
+      candidates: [
+        {
+          source: 'anisearch',
+          url: url('17452'),
+          title: 'aniSearch #17452',
+          year: null,
+          kind: 'serie',
+          versionLabel: null
+        }
+      ],
+      autoPicked: [],
+      error: 'aniSearch down'
+    });
+    expect(relatedCalls).toEqual([]);
   });
 
   it('wikidata failing → error set, nothing found', async () => {

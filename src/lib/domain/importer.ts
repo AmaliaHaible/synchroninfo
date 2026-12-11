@@ -100,6 +100,7 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
         ]
       );
       await applyOverride(db, r.lastInsertId);
+      if (await inheritRowOverride(db, r.lastInsertId, mapping.source)) await applyOverride(db, r.lastInsertId);
     }
 
     await db.execute('DELETE FROM credit WHERE mapping_id = ? AND import_gen <> ?', [mappingId, gen]);
@@ -108,7 +109,13 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
       'UPDATE source_mapping SET version_label = ?, title = ?, last_fetched_at = ?, last_error = NULL WHERE id = ?',
       [page.versionLabel, page.title, new Date().toISOString(), mappingId]
     );
-    if (mapping.work_type === 'spiel') await fillGameFields(db, mapping.work_id, page);
+    if (mapping.work_type === 'spiel') {
+      try {
+        await fillGameFields(db, mapping.work_id, page);
+      } catch {
+        // Der Import selbst ist gelungen; fehlende Werkfelder werden beim nächsten Aktualisieren erneut versucht.
+      }
+    }
     await cleanupOrphans(db);
     return { mappingId, credits: page.credits.length, error: null };
   } catch (e) {
@@ -128,7 +135,8 @@ export async function importMapping(db: Db, adapters: Adapters, mappingId: numbe
 
 /** Spielestimmen-Metadaten füllen nur leere Werkfelder; vom Nutzer Gesetztes bleibt unberührt. */
 async function fillGameFields(db: Db, workId: number, page: SourceWorkPage): Promise<void> {
-  if (page.year != null) await db.execute('UPDATE work SET year = ? WHERE id = ? AND year IS NULL', [page.year, workId]);
+  if (page.year != null)
+    await db.execute('UPDATE work SET year = ? WHERE id = ? AND year IS NULL', [page.year, workId]);
   if (page.releaseDate) {
     await db.execute('UPDATE work SET release_date = ? WHERE id = ? AND release_date IS NULL', [
       page.releaseDate,
@@ -207,6 +215,55 @@ export async function applyOverride(db: Db, creditId: number): Promise<void> {
        speaker_id = COALESCE(?, speaker_id) WHERE id = ?`,
     [o?.hidden ?? null, o?.is_main ?? null, o?.speaker_id ?? null, creditId]
   );
+}
+
+/**
+ * Neue Quelle in einer zusammengeführten Zeile: Hat das Rohtupel dieses Credits noch kein Override, aber ein
+ * anderer gescrapter Credit des Werks mit derselben Rolle und demselben Sprecher eines mit „ausgeblendet“ oder
+ * „Hauptrolle“, werden diese Werte (nicht der Sprecher) für das neue Tupel übernommen. Manuelle Credits zählen
+ * nicht. Gibt true zurück, wenn ein Override angelegt wurde.
+ */
+async function inheritRowOverride(db: Db, creditId: number, source: SourceId): Promise<boolean> {
+  const rows = await db.select<{
+    work_id: number;
+    character_id: number;
+    speaker_id: number;
+    raw_role: string;
+    raw_speaker: string;
+  }>('SELECT work_id, character_id, speaker_id, raw_role, raw_speaker FROM credit WHERE id = ?', [creditId]);
+  if (rows.length === 0) return false;
+  const c = rows[0];
+  const key = overrideKey(c.raw_role, c.raw_speaker);
+  const own = await db.select(
+    'SELECT 1 FROM credit_override WHERE work_id = ? AND source = ? AND role_norm = ? AND speaker_norm = ?',
+    [c.work_id, source, key.roleNorm, key.speakerNorm]
+  );
+  if (own.length > 0) return false;
+
+  const others = await db.select<{ source: string; raw_role: string; raw_speaker: string }>(
+    `SELECT m.source, o.raw_role, o.raw_speaker
+     FROM credit o JOIN source_mapping m ON m.id = o.mapping_id
+     WHERE o.work_id = ? AND o.character_id = ? AND o.speaker_id = ? AND o.id <> ?
+     ORDER BY o.id`,
+    [c.work_id, c.character_id, c.speaker_id, creditId]
+  );
+  for (const other of others) {
+    const k = overrideKey(other.raw_role, other.raw_speaker);
+    const found = await db.select<{ hidden: number | null; is_main: number | null }>(
+      `SELECT hidden, is_main FROM credit_override
+       WHERE work_id = ? AND source = ? AND role_norm = ? AND speaker_norm = ?
+         AND (hidden IS NOT NULL OR is_main IS NOT NULL)`,
+      [c.work_id, other.source, k.roleNorm, k.speakerNorm]
+    );
+    if (found.length === 0) continue;
+    await db.execute(
+      `INSERT INTO credit_override (work_id, source, role_norm, speaker_norm, hidden, speaker_id, is_main)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      [c.work_id, source, key.roleNorm, key.speakerNorm, found[0].hidden, found[0].is_main]
+    );
+    return true;
+  }
+  return false;
 }
 
 /** Entfernt Rollen und Sprecher ohne Credits und ohne Nutzerdaten (samt speaker_ref). */
