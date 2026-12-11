@@ -43,6 +43,15 @@ const MIGRATIONS: string[][] = [
     `CREATE INDEX IF NOT EXISTS credit_work ON credit (work_id)`,
     `CREATE INDEX IF NOT EXISTS credit_character ON credit (character_id)`,
     `CREATE INDEX IF NOT EXISTS character_scope ON character (scope)`
+  ],
+  [
+    `ALTER TABLE work ADD COLUMN release_date TEXT`,
+    `CREATE TABLE IF NOT EXISTS tvdb_list (list_id TEXT PRIMARY KEY, fetched_at TEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS tvdb_list_member (
+      list_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('movie','series')),
+      external_id TEXT NOT NULL, title TEXT NOT NULL, original_title TEXT, year INTEGER,
+      image_url TEXT, release_date TEXT, position INTEGER NOT NULL,
+      PRIMARY KEY (list_id, kind, external_id))`
   ]
 ];
 

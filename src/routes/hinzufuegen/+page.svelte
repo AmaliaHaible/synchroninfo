@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import {
@@ -18,7 +17,7 @@
   import { parseSynchronkarteiUrl, sourceLabel } from '$lib/sources/urls';
 
   type TvdbKind = 'movie' | 'series';
-  type CollectionMode = 'none' | 'existing' | 'tvdb';
+  type CollectionMode = 'none' | 'existing' | 'tvdb' | 'new';
 
   interface HighlightTarget {
     kind: TvdbKind;
@@ -26,14 +25,13 @@
   }
 
   // TVDB-Suche
-  let tvdbKind = $state<TvdbKind>('movie');
   let searchQuery = $state('');
   let searching = $state(false);
   let hasSearched = $state(false);
   let lastSearchedQuery = $state('');
-  let lastSearchedKind = $state<TvdbKind>('movie');
   let hits = $state<MetaHit[]>([]);
   let searchError = $state<string | null>(null);
+  let searchErrors = $state<string[]>([]);
   let missingApiKey = $state(false);
 
   // Query-Parameter (z. B. von Kollektionsseite „Noch nicht importiert“)
@@ -56,6 +54,15 @@
   let collectionMode = $state<CollectionMode>('none');
   let selectedExistingCollectionId = $state('');
   let selectedTvdbListId = $state('');
+  let newCollectionName = $state('');
+  let newCollectionError = $state<string | null>(null);
+  // Name einer bereits vorhandenen lokalen Kollektion, falls der Neu-Name (ohne Groß-/Kleinschreibung) gleich ist.
+  const duplicateCollectionName = $derived.by(() => {
+    const wanted = newCollectionName.trim().toLowerCase();
+    if (!wanted) return null;
+    return localCollections.find((c) => c.name.trim().toLowerCase() === wanted)?.name ?? null;
+  });
+  let addSeen = $state(true);
   let committing = $state(false);
   let commitError = $state<string | null>(null);
   let existingWorkId = $state<number | null>(null);
@@ -66,6 +73,8 @@
   let manualTitle = $state('');
   let manualOriginalTitle = $state('');
   let manualYear = $state('');
+  let manualReleaseDate = $state('');
+  let manualSeen = $state(true);
   let manualCollectionId = $state('');
   let manualSaving = $state(false);
   let manualError = $state<string | null>(null);
@@ -156,41 +165,38 @@
     highlightTarget = target;
     preselectedCollectionId = colId;
 
-    if (target) {
-      tvdbKind = target.kind;
-    }
     if (colId != null) {
       manualCollectionId = String(colId);
     }
     if (titleParam) {
       searchQuery = titleParam;
-      const kindToSearch = target ? target.kind : untrack(() => tvdbKind);
-      void runTvdbSearch(titleParam, kindToSearch);
+      void runTvdbSearch(titleParam);
     }
   });
 
   let searchSeq = 0;
-  async function runTvdbSearch(rawQuery: string, kind: TvdbKind) {
+  async function runTvdbSearch(rawQuery: string) {
     const q = rawQuery.trim();
     if (!q) return;
     const seq = ++searchSeq;
     searching = true;
     searchError = null;
+    searchErrors = [];
     missingApiKey = false;
     try {
       const { tvdb } = await getServices();
-      const found = await tvdb.search(q, kind);
+      const { hits: found, errors } = await tvdb.searchBoth(q);
       if (seq !== searchSeq) return;
       hits = found;
+      searchErrors = errors;
       hasSearched = true;
       lastSearchedQuery = q;
-      lastSearchedKind = kind;
     } catch (e) {
       if (seq !== searchSeq) return;
       hits = [];
+      searchErrors = [];
       hasSearched = true;
       lastSearchedQuery = q;
-      lastSearchedKind = kind;
       if (e instanceof MissingApiKeyError) {
         missingApiKey = true;
       } else {
@@ -203,15 +209,7 @@
 
   async function onSearchSubmit(event: SubmitEvent) {
     event.preventDefault();
-    await runTvdbSearch(searchQuery, tvdbKind);
-  }
-
-  function switchKind(kind: TvdbKind) {
-    if (tvdbKind === kind) return;
-    tvdbKind = kind;
-    if (searchQuery.trim() && hasSearched) {
-      void runTvdbSearch(searchQuery, kind);
-    }
+    await runTvdbSearch(searchQuery);
   }
 
   let prepareSeq = 0;
@@ -229,6 +227,9 @@
     collectionMode = 'none';
     selectedExistingCollectionId = '';
     selectedTvdbListId = '';
+    newCollectionName = hit.title;
+    newCollectionError = null;
+    addSeen = true;
     commitError = null;
     existingWorkId = null;
 
@@ -289,6 +290,7 @@
     prepareError = null;
     plan = null;
     commitError = null;
+    newCollectionError = null;
     existingWorkId = null;
     directUrlError = null;
   }
@@ -364,11 +366,29 @@
     if (!plan || committing) return;
 
     commitError = null;
+    newCollectionError = null;
     existingWorkId = null;
 
     // Falls noch eine URL im Eingabefeld steht, prüfen und übernehmen.
     if (directUrlInput.trim() !== '') {
       if (!addDirectUrl()) return;
+    }
+
+    let collection: AddChoice['collection'] = null;
+    if (collectionMode === 'existing' && selectedExistingCollectionId) {
+      collection = { existingId: Number(selectedExistingCollectionId) };
+    } else if (collectionMode === 'tvdb' && selectedTvdbListId) {
+      const list: MetaList | undefined = plan.collectionOptions.find(
+        (l) => l.externalId === selectedTvdbListId
+      );
+      if (list) collection = { tvdbList: list };
+    } else if (collectionMode === 'new') {
+      const trimmedName = newCollectionName.trim();
+      if (!trimmedName) {
+        newCollectionError = 'Bitte einen Namen für die neue Kollektion eingeben.';
+        return;
+      }
+      collection = { newName: trimmedName };
     }
 
     const mappings: AddChoice['mappings'] = [];
@@ -394,22 +414,13 @@
       });
     }
 
-    let collection: AddChoice['collection'] = null;
-    if (collectionMode === 'existing' && selectedExistingCollectionId) {
-      collection = { existingId: Number(selectedExistingCollectionId) };
-    } else if (collectionMode === 'tvdb' && selectedTvdbListId) {
-      const list: MetaList | undefined = plan.collectionOptions.find(
-        (l) => l.externalId === selectedTvdbListId
-      );
-      if (list) collection = { tvdbList: list };
-    }
-
     const hitToCommit = plan.hit;
+    const seenChoice = addSeen;
     committing = true;
     try {
       const { workId } = await serialize(async () => {
         const { db, adapters } = await getServices();
-        return commitAdd(db, adapters, hitToCommit, { mappings, collection });
+        return commitAdd(db, adapters, hitToCommit, { mappings, collection, seen: seenChoice });
       });
       await goto(`/werk/${workId}`);
     } catch (e) {
@@ -443,11 +454,25 @@
       parsedYear = Number(rawYear);
     }
 
+    const rawReleaseDate = manualReleaseDate.trim();
+    let parsedReleaseDate: string | null = null;
+    if (rawReleaseDate !== '') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawReleaseDate)) {
+        manualError =
+          'Bitte ein gültiges Erscheinungsdatum im Format JJJJ-MM-TT angeben oder das Feld leer lassen.';
+        return;
+      }
+      parsedReleaseDate = rawReleaseDate;
+      // Ohne Jahr: aus dem Datum übernehmen, damit Listen das Jahr zeigen.
+      if (parsedYear == null) parsedYear = Number(rawReleaseDate.slice(0, 4));
+    }
+
     const orig = manualOriginalTitle.trim() || null;
     const colId =
       manualCollectionId && localCollections.some((c) => String(c.id) === manualCollectionId)
         ? Number(manualCollectionId)
         : null;
+    const seenChoice = manualSeen;
 
     manualSaving = true;
     try {
@@ -458,6 +483,8 @@
           title,
           originalTitle: orig,
           year: parsedYear,
+          releaseDate: parsedReleaseDate,
+          seen: seenChoice,
           manual: true
         });
         if (colId != null) {
@@ -554,6 +581,18 @@
           />
         </div>
 
+        <div class="field field-date">
+          <label for="manual-release-date">
+            Erscheinungsdatum <span class="muted">(optional)</span>
+          </label>
+          <input
+            id="manual-release-date"
+            type="date"
+            bind:value={manualReleaseDate}
+            disabled={manualSaving}
+          />
+        </div>
+
         {#if localCollections.length > 0}
           <div class="field field-grow">
             <label for="manual-collection">Kollektion <span class="muted">(optional)</span></label>
@@ -566,7 +605,12 @@
           </div>
         {/if}
 
-        <div class="field field-submit">
+        <div class="manual-form-footer">
+          <label class="checkbox-row">
+            <input type="checkbox" bind:checked={manualSeen} disabled={manualSaving} />
+            <span>Gesehen</span>
+          </label>
+
           <button type="submit" class="primary" disabled={manualSaving}>
             {manualSaving ? 'Lege an …' : 'Anlegen'}
           </button>
@@ -580,29 +624,10 @@
   <h2 class="section-heading">Über TVDB suchen</h2>
 
   <form class="tvdb-search" role="search" onsubmit={onSearchSubmit}>
-    <div class="kind-toggle" role="group" aria-label="Werktyp">
-      <button
-        type="button"
-        class:primary={tvdbKind === 'movie'}
-        aria-pressed={tvdbKind === 'movie'}
-        onclick={() => switchKind('movie')}
-      >
-        Film
-      </button>
-      <button
-        type="button"
-        class:primary={tvdbKind === 'series'}
-        aria-pressed={tvdbKind === 'series'}
-        onclick={() => switchKind('series')}
-      >
-        Serie
-      </button>
-    </div>
-
     <input
       type="search"
       bind:value={searchQuery}
-      placeholder={tvdbKind === 'movie' ? 'Filmtitel bei TVDB suchen …' : 'Serientitel bei TVDB suchen …'}
+      placeholder="Film- oder Serientitel bei TVDB suchen …"
       aria-label="TVDB-Suchbegriff"
     />
     <button type="submit" class="primary" disabled={searching || searchQuery.trim() === ''}>
@@ -624,11 +649,30 @@
     </div>
   {/if}
 
+  {#if searchErrors.length > 0}
+    <div class="error-box" role="alert">
+      <strong>
+        {displayHits.length > 0
+          ? 'Teilweiser Fehler bei der TVDB-Suche:'
+          : 'Fehler bei der TVDB-Suche:'}
+      </strong>
+      {#if searchErrors.length === 1}
+        {searchErrors[0]}
+      {:else}
+        <ul class="error-list">
+          {#each searchErrors as err, i (i)}
+            <li>{err}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
+
   {#if searching}
     <p class="muted">Suche bei TVDB …</p>
-  {:else if hasSearched && displayHits.length === 0 && !missingApiKey && !searchError}
+  {:else if hasSearched && displayHits.length === 0 && !missingApiKey && !searchError && searchErrors.length === 0}
     <p class="muted">
-      Keine {lastSearchedKind === 'movie' ? 'Filme' : 'Serien'} für „{lastSearchedQuery}“ bei TVDB gefunden.
+      Keine Filme oder Serien für „{lastSearchedQuery}“ bei TVDB gefunden.
     </p>
   {:else if displayHits.length > 0}
     <p class="muted result-meta num">
@@ -657,6 +701,7 @@
             <td>
               <div class="hit-title-line">
                 <strong>{hit.title}</strong>
+                <span class="badge">{hit.kind === 'movie' ? 'Film' : 'Serie'}</span>
                 {#if highlighted}
                   <span class="badge badge-accent">Aus Kollektion</span>
                 {/if}
@@ -681,7 +726,7 @@
         {/each}
       </tbody>
     </table>
-  {:else if !missingApiKey && !searchError}
+  {:else if !missingApiKey && !searchError && searchErrors.length === 0}
     <p class="muted">
       Gib einen Film- oder Serientitel ein, um Metadaten von TVDB zu laden und passende Synchronkartei-Einträge zuzuordnen.
     </p>
@@ -864,7 +909,10 @@
                   type="radio"
                   name="add-collection"
                   checked={collectionMode === 'none'}
-                  onchange={() => (collectionMode = 'none')}
+                  onchange={() => {
+                    collectionMode = 'none';
+                    newCollectionError = null;
+                  }}
                   disabled={committing}
                 />
                 <span>Keine Kollektion</span>
@@ -877,7 +925,10 @@
                       type="radio"
                       name="add-collection"
                       checked={collectionMode === 'existing'}
-                      onchange={() => (collectionMode = 'existing')}
+                      onchange={() => {
+                        collectionMode = 'existing';
+                        newCollectionError = null;
+                      }}
                       disabled={committing}
                     />
                     <span>Bestehende Kollektion:</span>
@@ -885,7 +936,10 @@
                   <select
                     aria-label="Bestehende Kollektion auswählen"
                     bind:value={selectedExistingCollectionId}
-                    onchange={() => (collectionMode = 'existing')}
+                    onchange={() => {
+                      collectionMode = 'existing';
+                      newCollectionError = null;
+                    }}
                     disabled={committing}
                   >
                     {#each localCollections as col (col.id)}
@@ -910,6 +964,7 @@
                     onchange={() => {
                       collectionMode = 'tvdb';
                       selectedTvdbListId = list.externalId;
+                      newCollectionError = null;
                     }}
                     disabled={committing}
                   />
@@ -919,7 +974,50 @@
                   </span>
                 </label>
               {/each}
+
+              <div class="radio-row">
+                <label class="radio-inline">
+                  <input
+                    type="radio"
+                    name="add-collection"
+                    checked={collectionMode === 'new'}
+                    onchange={() => {
+                      collectionMode = 'new';
+                      newCollectionError = null;
+                    }}
+                    disabled={committing}
+                  />
+                  <span>Neue Kollektion erstellen:</span>
+                </label>
+                <input
+                  type="text"
+                  class="new-collection-input"
+                  aria-label="Name der neuen Kollektion"
+                  bind:value={newCollectionName}
+                  oninput={() => {
+                    collectionMode = 'new';
+                    newCollectionError = null;
+                  }}
+                  placeholder="Kollektionsname"
+                  disabled={committing}
+                />
+              </div>
+              {#if newCollectionError}
+                <div class="inline-error small" role="alert">{newCollectionError}</div>
+              {:else if collectionMode === 'new' && duplicateCollectionName}
+                <div class="muted small" role="status">
+                  Eine Kollektion „{duplicateCollectionName}“ gibt es bereits – wähle sie lieber oben aus,
+                  statt eine zweite mit demselben Namen anzulegen.
+                </div>
+              {/if}
             </div>
+          </div>
+
+          <div class="seen-box">
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={addSeen} disabled={committing} />
+              <span>Gesehen</span>
+            </label>
           </div>
 
           {#if totalSelectedMappings === 0 && directUrlInput.trim() === ''}
@@ -968,9 +1066,9 @@
     padding: 0.4rem 0.6rem;
   }
 
-  .kind-toggle {
-    display: inline-flex;
-    gap: 0.25rem;
+  .error-list {
+    margin: 0.3rem 0 0;
+    padding-left: 1.25rem;
   }
 
   .manual-form {
@@ -978,6 +1076,16 @@
     flex-wrap: wrap;
     gap: 0.65rem;
     align-items: flex-end;
+  }
+
+  .manual-form input[type='date'] {
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0.35rem 0.55rem;
+    line-height: 1.35;
   }
 
   .field {
@@ -995,8 +1103,26 @@
     width: 6.5rem;
   }
 
-  .field-submit {
-    margin-left: auto;
+  .field-date {
+    width: 11.5rem;
+  }
+
+  .manual-form-footer {
+    flex: 1 0 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding-top: 0.25rem;
+  }
+
+  .checkbox-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 400;
+    cursor: pointer;
   }
 
   .result-meta {
@@ -1222,6 +1348,21 @@
     align-items: center;
     gap: 0.45rem;
     font-weight: 400;
+  }
+
+  .new-collection-input {
+    flex: 1 1 200px;
+    min-width: 160px;
+  }
+
+  .inline-error {
+    color: var(--danger);
+    padding-left: 1.45rem;
+  }
+
+  .seen-box {
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-subtle);
   }
 
   .modal-actions {

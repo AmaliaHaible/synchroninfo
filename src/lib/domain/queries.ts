@@ -10,6 +10,7 @@ import type {
   SpeakerView,
   TypeGroups,
   WorkRef,
+  WorkListItem,
   WorkRow,
   WorkView
 } from './types';
@@ -22,6 +23,7 @@ export type {
   SearchHit,
   SpeakerView,
   TypeGroups,
+  WorkListItem,
   WorkRef,
   WorkRow,
   WorkView
@@ -47,6 +49,19 @@ function byYearDesc(a: WorkRef, b: WorkRef): number {
   return a.title.localeCompare(b.title);
 }
 
+/** Erscheinungsreihenfolge: Datum, sonst Jahr (als YYYY-01-01), ohne beides zuletzt; dann Titel, dann id. */
+export function compareRelease(a: WorkRef, b: WorkRef): number {
+  const key = (w: WorkRef) => w.releaseDate ?? (w.year != null ? `${String(w.year).padStart(4, '0')}-01-01` : null);
+  const ka = key(a);
+  const kb = key(b);
+  if (ka !== kb) {
+    if (ka == null) return 1;
+    if (kb == null) return -1;
+    return ka < kb ? -1 : 1;
+  }
+  return a.title.localeCompare(b.title, 'de', { sensitivity: 'base' }) || a.id - b.id;
+}
+
 // ---------- Sprecher-Seite ----------
 
 interface SpeakerCredit {
@@ -57,6 +72,7 @@ interface SpeakerCredit {
   work_id: number;
   title: string;
   year: number | null;
+  release_date: string | null;
   type: WorkKind;
   seen: number;
   my_version_mapping_id: number | null;
@@ -100,7 +116,7 @@ function buildEntries(credits: SpeakerCredit[], labelFrom: (c: SpeakerCredit) =>
     }
     if (c.is_main === 1) e.isMain = true;
     if (!e.works.some((w) => w.id === c.work_id)) {
-      e.works.push({ id: c.work_id, title: c.title, year: c.year, type: c.type });
+      e.works.push({ id: c.work_id, title: c.title, year: c.year, releaseDate: c.release_date, type: c.type });
     }
     if (c.version_label != null && labelFrom(c) && !e.versionLabels.includes(c.version_label)) {
       e.versionLabels.push(c.version_label);
@@ -147,7 +163,7 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
 
   const credits = await db.select<SpeakerCredit>(
     `SELECT c.character_id, ch.name AS character_name, ch.scope, col.name AS collection_name,
-       c.work_id, w.title, w.year, w.type, w.seen, w.my_version_mapping_id,
+       c.work_id, w.title, w.year, w.release_date, w.type, w.seen, w.my_version_mapping_id,
        c.mapping_id, m.source, mm.source AS my_source, m.version_label, c.is_main
      FROM credit c
      JOIN character ch ON ch.id = c.character_id
@@ -203,7 +219,7 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
 export async function getWorkView(db: Db, workId: number): Promise<WorkView | null> {
   const works = await db.select<WorkRow>(
     `SELECT id, type, title, original_title, year, image_url, tvdb_id, tvdb_kind, seen, collection_id,
-       my_version_mapping_id, manual
+       my_version_mapping_id, manual, release_date
      FROM work WHERE id = ?`,
     [workId]
   );
@@ -297,12 +313,13 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
     id: number;
     title: string;
     year: number | null;
+    release_date: string | null;
     type: WorkKind;
     seen: number;
     mapping_count: number;
     last_error: string | null;
   }>(
-    `SELECT w.id, w.title, w.year, w.type, w.seen,
+    `SELECT w.id, w.title, w.year, w.release_date, w.type, w.seen,
        (SELECT COUNT(*) FROM source_mapping m WHERE m.work_id = w.id) AS mapping_count,
        (SELECT m.last_error FROM source_mapping m WHERE m.work_id = w.id AND m.last_error IS NOT NULL
         ORDER BY m.id LIMIT 1) AS last_error
@@ -311,8 +328,10 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
     [collectionId]
   );
 
-  const characters = await db.select<{ id: number; name: string }>(
-    'SELECT id, name FROM character WHERE scope = ? ORDER BY norm_name, id',
+  const characters = await db.select<{ id: number; name: string; is_main: number }>(
+    `SELECT ch.id, ch.name,
+       EXISTS (SELECT 1 FROM credit c WHERE c.character_id = ch.id AND c.hidden = 0 AND c.is_main = 1) AS is_main
+     FROM character ch WHERE ch.scope = ? ORDER BY ch.norm_name, ch.id`,
     [scope]
   );
   const speakers = await db.select<{ character_id: number; id: number; name: string; known: number }>(
@@ -323,11 +342,10 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
      ORDER BY s.norm_name, s.id`,
     [scope]
   );
-  const characterWorks = await db.select<WorkRef & { character_id: number }>(
-    `SELECT DISTINCT c.character_id, w.id, w.title, w.year, w.type
+  const speakerWorks = await db.select<WorkRef & { character_id: number; speaker_id: number }>(
+    `SELECT DISTINCT c.character_id, c.speaker_id, w.id, w.title, w.year, w.release_date AS releaseDate, w.type
      FROM credit c JOIN work w ON w.id = c.work_id JOIN character ch ON ch.id = c.character_id
-     WHERE ch.scope = ? AND c.hidden = 0
-     ORDER BY w.year IS NULL, w.year, w.title COLLATE NOCASE, w.id`,
+     WHERE ch.scope = ? AND c.hidden = 0`,
     [scope]
   );
 
@@ -339,6 +357,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
       id: w.id,
       title: w.title,
       year: w.year,
+      releaseDate: w.release_date,
       type: w.type,
       seen: w.seen === 1,
       mappingCount: Number(w.mapping_count),
@@ -347,12 +366,28 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
     characters: characters.map((ch) => ({
       id: ch.id,
       name: ch.name,
+      isMain: Number(ch.is_main) === 1,
       speakers: speakers
         .filter((s) => s.character_id === ch.id)
-        .map((s) => ({ id: s.id, name: s.name, known: Number(s.known) === 1 })),
-      works: characterWorks
-        .filter((w) => w.character_id === ch.id)
-        .map((w) => ({ id: w.id, title: w.title, year: w.year, type: w.type }))
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          known: Number(s.known) === 1,
+          works: speakerWorks
+            .filter((w) => w.character_id === ch.id && w.speaker_id === s.id)
+            .map((w) => ({ id: w.id, title: w.title, year: w.year, releaseDate: w.releaseDate, type: w.type }))
+            .sort(compareRelease)
+        }))
+        .sort((a, b) => {
+          // Sprecher nach ihrem frühesten Werk, dann Name.
+          if (a.works.length === 0 || b.works.length === 0) {
+            if (a.works.length !== b.works.length) return a.works.length === 0 ? 1 : -1;
+          } else {
+            const c = compareRelease(a.works[0], b.works[0]);
+            if (c !== 0) return c;
+          }
+          return a.name.localeCompare(b.name, 'de', { sensitivity: 'base' }) || a.id - b.id;
+        })
     }))
   };
 }
@@ -424,6 +459,34 @@ export async function getDbSummary(db: Db): Promise<DbSummary> {
     speakers: Number(s?.n ?? 0),
     collections: Number(c?.n ?? 0)
   };
+}
+
+/** Alle Werke, neueste zuerst (nach id), mit Gesehen-Status und Kollektion. */
+export async function listWorks(db: Db): Promise<WorkListItem[]> {
+  const rows = await db.select<{
+    id: number;
+    title: string;
+    year: number | null;
+    release_date: string | null;
+    type: WorkKind;
+    seen: number;
+    collection_id: number | null;
+    collection_name: string | null;
+  }>(
+    `SELECT w.id, w.title, w.year, w.release_date, w.type, w.seen, w.collection_id, col.name AS collection_name
+     FROM work w LEFT JOIN collection col ON col.id = w.collection_id
+     ORDER BY w.id DESC`
+  );
+  return rows.map((w) => ({
+    id: w.id,
+    title: w.title,
+    year: w.year,
+    releaseDate: w.release_date,
+    type: w.type,
+    seen: w.seen === 1,
+    collectionId: w.collection_id,
+    collectionName: w.collection_name
+  }));
 }
 
 /** Alle vorhandenen Kollektionen, alphabetisch nach Name. */

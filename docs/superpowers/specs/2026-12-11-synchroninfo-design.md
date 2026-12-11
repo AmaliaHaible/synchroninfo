@@ -89,7 +89,10 @@ Quelle sie so markiert. Hat derselbe Sprecher im selben Werk je Quelle einen and
 
 ### Höflichkeit
 
-Höchstens etwa eine Anfrage pro Sekunde pro Quelle, sequentiell; sinnvoller User-Agent.
+Gescrapte Seiten: höchstens etwa eine Anfrage pro Sekunde pro Quelle, sequentiell; sinnvoller
+User-Agent. Ausnahme TVDB (offizielle API): höchstens 5 gleichzeitige Anfragen, bei HTTP 429 bis zu
+3 Wiederholungen; Listen-Mitglieder werden in der DB zwischengespeichert (siehe
+`2026-12-11-synchroninfo-feedback-1-design.md`).
 Rohes HTML muss nicht dauerhaft gespeichert werden.
 
 ## Datenmodell (konzeptionell)
@@ -167,9 +170,12 @@ Nutzerdaten tragen, werden aufgeräumt.
 ## Oberfläche (Seiten)
 
 1. **Suche** (Startseite): ein Suchfeld über Sprecher, Rollen, Werke und Kollektionen in der lokalen
-   DB; findet auch Wortteile, ignoriert Groß-/Kleinschreibung und Akzente.
-2. **Werk hinzufügen**: Suche über TVDB (Filme/Serien) bzw. IGDB (Spiele), Ergebnis auswählen →
-   Quell-Zuordnung (automatisch oder Auswahl) → Import. Alternativ „manuell anlegen“.
+   DB; findet auch Wortteile, ignoriert Groß-/Kleinschreibung und Akzente. Ohne Suchbegriff zeigt
+   sie die Liste aller Werke (neueste zuerst, Filter nach Typ).
+2. **Werk hinzufügen**: eine gemeinsame TVDB-Suche für Filme und Serien (Spiele: direkt über
+   Spielestimmen, Paket B), Ergebnis auswählen → Quell-Zuordnung (automatisch oder Auswahl) →
+   Kollektion (keine/bestehende/TVDB-Liste/neu) und „Gesehen“ (standardmäßig an) → Import.
+   Alternativ „manuell anlegen“.
 3. **Werk-Seite**: Metadaten, gesehen-Schalter, Quell-Zuordnungen (ändern, URL einfügen),
    Aktualisieren, Besetzungsliste (Hauptrollen oben/hervorgehoben), Besetzung manuell
    hinzufügen/bearbeiten, Kollektion zuweisen.

@@ -14,7 +14,9 @@ const TABLES = [
   'rename_rule',
   'credit',
   'credit_override',
-  'known_role'
+  'known_role',
+  'tvdb_list',
+  'tvdb_list_member'
 ];
 
 describe('schema', () => {
@@ -23,7 +25,7 @@ describe('schema', () => {
     const rows = await db.select<{ name: string }>("select name from sqlite_master where type='table'");
     const names = rows.map((r) => r.name);
     for (const t of TABLES) expect(names).toContain(t);
-    expect(names).toHaveLength(12);
+    expect(names).toHaveLength(14);
     const idx = await db.select<{ name: string }>("select name from sqlite_master where type='index' and name = 'speaker_norm'");
     expect(idx).toHaveLength(1);
   });
@@ -35,12 +37,18 @@ describe('schema', () => {
     for (const i of ['credit_speaker', 'credit_work', 'credit_character', 'character_scope']) expect(names).toContain(i);
   });
 
+  it('migration 3 adds work.release_date', async () => {
+    const db = await createTestDb();
+    const cols = await db.select<{ name: string }>('PRAGMA table_info(work)');
+    expect(cols.map((c) => c.name)).toContain('release_date');
+  });
+
   it('migrate is idempotent', async () => {
     const db = await createTestDb();
     await expect(migrate(db)).resolves.toBeUndefined();
     await expect(migrate(db)).resolves.toBeUndefined();
     const rows = await db.select<{ user_version: number }>('PRAGMA user_version');
-    expect(rows[0].user_version).toBe(2);
+    expect(rows[0].user_version).toBe(3);
   });
 
   it('execute returns lastInsertId', async () => {

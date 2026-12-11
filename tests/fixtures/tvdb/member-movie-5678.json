@@ -4,6 +4,7 @@
     "id": 5678,
     "name": "Iron Man",
     "year": "2008",
+    "first_release": { "country": "global", "date": "2008-04-30", "detail": null },
     "image": "https://artworks.thetvdb.com/banners/movies/5678/posters/ironman.jpg",
     "translations": {
       "nameTranslations": [

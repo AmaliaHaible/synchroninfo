@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import {
   commitAdd,
   findSourceCandidates,
-  missingFromCollection,
   prepareAdd,
   WorkExistsError
 } from '$lib/domain/matching';
@@ -66,7 +65,8 @@ function hit(externalId: string, title = 'Iron Man', year: number | null = 2008)
     title,
     originalTitle: null,
     year,
-    imageUrl: null
+    imageUrl: null,
+    releaseDate: null
   };
 }
 
@@ -79,11 +79,17 @@ function fakeTvdb(over: Partial<TvdbClient> = {}): TvdbClient {
     async search() {
       return [];
     },
+    async searchBoth() {
+      return { hits: [], errors: [] };
+    },
     async lists() {
       return [];
     },
     async listMembers() {
       return [];
+    },
+    async details() {
+      return null;
     },
     ...over
   };
@@ -301,7 +307,8 @@ describe('commitAdd', () => {
     });
     const err = await commitAdd(db, adapters, hit('100'), {
       mappings: [],
-      collection: null
+      collection: null,
+      seen: false
     }).catch((e) => e);
     expect(err).toBeInstanceOf(WorkExistsError);
     expect(err.workId).toBe(id);
@@ -318,7 +325,8 @@ describe('commitAdd', () => {
     const series: MetaHit = { ...hit('100', 'Serie', 2010), kind: 'series' };
     const { workId } = await commitAdd(db, adapters, series, {
       mappings: [],
-      collection: null
+      collection: null,
+      seen: false
     });
     const [w] = await db.select<{ type: string; tvdb_kind: string }>('SELECT type, tvdb_kind FROM work WHERE id = ?', [
       workId
@@ -331,7 +339,8 @@ describe('commitAdd', () => {
     const cid = await createCollection(db, 'Eigene');
     const { workId } = await commitAdd(db, adapters, hit('100'), {
       mappings: [],
-      collection: { existingId: cid }
+      collection: { existingId: cid },
+      seen: false
     });
     const [w] = await db.select<{ collection_id: number }>('SELECT collection_id FROM work WHERE id = ?', [workId]);
     expect(w.collection_id).toBe(cid);
@@ -347,7 +356,8 @@ describe('commitAdd', () => {
           versionLabel: null
         }
       ],
-      collection: { tvdbList: list('20', 'MCU') }
+      collection: { tvdbList: list('20', 'MCU') },
+      seen: false
     };
     const { workId, results } = await commitAdd(db, adapters, hit('100'), choice);
     expect(results).toHaveLength(1);
@@ -368,7 +378,8 @@ describe('commitAdd', () => {
     // Zweites Werk mit derselben Liste verwendet die bestehende Kollektion.
     const second = await commitAdd(db, adapters, hit('101', 'Iron Man 2', 2010), {
       mappings: [],
-      collection: { tvdbList: list('20', 'MCU') }
+      collection: { tvdbList: list('20', 'MCU') },
+      seen: false
     });
     const [w2] = await db.select<{ collection_id: number }>('SELECT collection_id FROM work WHERE id = ?', [
       second.workId
@@ -378,51 +389,44 @@ describe('commitAdd', () => {
   });
 });
 
-describe('missingFromCollection', () => {
-  it('keeps a series whose id equals a local movie id', async () => {
+describe('commitAdd (seen, release date, new collection)', () => {
+  const adapters = { synchronkartei: fakeAdapter([]) };
+
+  it('sets seen and releaseDate from hit', async () => {
     const db = await createTestDb();
-    const cid = await createCollection(db, 'Mix', {
-      provider: 'tvdb',
-      externalId: '20',
-      name: 'Mix'
+    const { workId } = await commitAdd(db, adapters, { ...hit('100'), releaseDate: '2008-04-30' }, {
+      mappings: [],
+      collection: null,
+      seen: true
     });
-    await createWork(db, {
-      type: 'film',
-      title: 'Film',
-      tvdbId: '5',
-      tvdbKind: 'movie'
-    });
-    const series: MetaHit = { ...hit('5', 'Serie', 2010), kind: 'series' };
-    const tvdb = fakeTvdb({
-      async listMembers() {
-        return [hit('5', 'Film'), series];
-      }
-    });
-    const missing = await missingFromCollection(db, tvdb, cid);
-    expect(missing).toEqual([series]);
+    const [w] = await db.select<{ seen: number; release_date: string | null }>(
+      'SELECT seen, release_date FROM work WHERE id = ?',
+      [workId]
+    );
+    expect(w).toEqual({ seen: 1, release_date: '2008-04-30' });
   });
 
-  it('lists only not-yet-imported members', async () => {
+  it('with newName creates a collection and assigns the work', async () => {
     const db = await createTestDb();
-    const cid = await createCollection(db, 'MCU', {
-      provider: 'tvdb',
-      externalId: '20',
-      name: 'MCU'
+    const { workId } = await commitAdd(db, adapters, hit('100'), {
+      mappings: [],
+      collection: { newName: '  Meine Reihe  ' },
+      seen: false
     });
-    await createWork(db, {
-      type: 'film',
-      title: 'Iron Man',
-      tvdbId: '1',
-      tvdbKind: 'movie'
-    });
-    const members = [hit('1', 'Iron Man'), hit('2', 'Iron Man 2', 2010), hit('3', 'Iron Man 3', 2013)];
-    const tvdb = fakeTvdb({
-      async listMembers(id) {
-        expect(id).toBe('20');
-        return members;
-      }
-    });
-    const missing = await missingFromCollection(db, tvdb, cid);
-    expect(missing.map((m) => m.externalId)).toEqual(['2', '3']);
+    const cols = await db.select<{ id: number; name: string }>('SELECT id, name FROM collection');
+    expect(cols).toHaveLength(1);
+    expect(cols[0].name).toBe('Meine Reihe');
+    const [w] = await db.select<{ collection_id: number }>('SELECT collection_id FROM work WHERE id = ?', [workId]);
+    expect(w.collection_id).toBe(cols[0].id);
+  });
+
+  it('with blank newName throws and creates no work', async () => {
+    const db = await createTestDb();
+    await expect(
+      commitAdd(db, adapters, hit('100'), { mappings: [], collection: { newName: '   ' }, seen: false })
+    ).rejects.toThrow('Kollektionsname fehlt');
+    const [n] = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM work');
+    expect(Number(n.n)).toBe(0);
+    expect(await db.select('SELECT id FROM collection')).toHaveLength(0);
   });
 });

@@ -24,7 +24,8 @@ export interface AddPlan {
 
 export interface AddChoice {
   mappings: { source: SourceId; url: string; versionLabel: string | null }[];
-  collection: { existingId: number } | { tvdbList: MetaList } | null;
+  collection: { existingId: number } | { tvdbList: MetaList } | { newName: string } | null;
+  seen: boolean;
 }
 
 /** Ein Werk mit dieser TVDB-id gibt es schon lokal. */
@@ -130,6 +131,10 @@ export async function commitAdd(
     hit.kind
   ]);
   if (dup.length > 0) throw new WorkExistsError(dup[0].id);
+  // Vor dem Schreiben prüfen, damit bei leerem Namen nichts entsteht.
+  if (choice.collection && 'newName' in choice.collection && choice.collection.newName.trim() === '') {
+    throw new Error('Kollektionsname fehlt');
+  }
 
   const workId = await createWork(db, {
     type: kindOf(hit),
@@ -138,7 +143,9 @@ export async function commitAdd(
     year: hit.year,
     imageUrl: hit.imageUrl,
     tvdbId: hit.externalId,
-    tvdbKind: hit.kind
+    tvdbKind: hit.kind,
+    releaseDate: hit.releaseDate,
+    seen: choice.seen
   });
 
   // Kollektion zuerst, damit Rollen beim Import direkt im richtigen Scope landen.
@@ -146,7 +153,7 @@ export async function commitAdd(
     let collectionId: number;
     if ('existingId' in choice.collection) {
       collectionId = choice.collection.existingId;
-    } else {
+    } else if ('tvdbList' in choice.collection) {
       const list = choice.collection.tvdbList;
       collectionId =
         (await findCollectionByRef(db, 'tvdb', list.externalId)) ??
@@ -155,6 +162,8 @@ export async function commitAdd(
           externalId: list.externalId,
           name: list.name
         }));
+    } else {
+      collectionId = await createCollection(db, choice.collection.newName.trim());
     }
     await setWorkCollection(db, workId, collectionId);
   }
@@ -165,31 +174,4 @@ export async function commitAdd(
   const results: ImportResult[] = [];
   for (const id of mappingIds) results.push(await importMapping(db, adapters, id));
   return { workId, results };
-}
-
-/** Mitglieder aller TVDB-Listen der Kollektion, für die es noch kein lokales Werk gibt. */
-export async function missingFromCollection(db: Db, tvdb: TvdbClient, collectionId: number): Promise<MetaHit[]> {
-  const refs = await db.select<{ external_id: string }>(
-    "SELECT external_id FROM collection_ref WHERE collection_id = ? AND provider = 'tvdb'",
-    [collectionId]
-  );
-  // Film- und Serien-ids sind getrennte id-Räume.
-  const local = new Set(
-    (
-      await db.select<{ tvdb_id: string; tvdb_kind: string }>(
-        'SELECT tvdb_id, tvdb_kind FROM work WHERE tvdb_id IS NOT NULL AND tvdb_kind IS NOT NULL'
-      )
-    ).map((r) => `${r.tvdb_kind}:${r.tvdb_id}`)
-  );
-  const seen = new Set<string>();
-  const missing: MetaHit[] = [];
-  for (const ref of refs) {
-    for (const m of await tvdb.listMembers(ref.external_id)) {
-      const key = `${m.kind}:${m.externalId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (!local.has(key)) missing.push(m);
-    }
-  }
-  return missing;
 }

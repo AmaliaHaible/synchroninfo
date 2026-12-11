@@ -7,6 +7,7 @@ export interface WorkRef {
   id: number;
   title: string;
   year: number | null;
+  releaseDate: string | null;
   type: WorkKind;
 }
 
@@ -49,6 +50,7 @@ export interface WorkRow {
   collection_id: number | null;
   my_version_mapping_id: number | null;
   manual: number;
+  release_date: string | null;
 }
 
 export interface WorkView {
@@ -81,8 +83,16 @@ export interface CollectionView {
   name: string;
   refs: { provider: string; externalId: string; name: string }[];
   works: (WorkRef & { seen: boolean; mappingCount: number; lastError: string | null })[];
-  characters: { id: number; name: string; speakers: { id: number; name: string; known: boolean }[]; works: WorkRef[] }[];
+  characters: {
+    id: number;
+    name: string;
+    /** Mindestens ein sichtbarer Credit der Rolle ist als Hauptrolle markiert. */
+    isMain: boolean;
+    speakers: { id: number; name: string; known: boolean; works: WorkRef[] }[];
+  }[];
 }
+
+export type WorkListItem = WorkRef & { seen: boolean; collectionId: number | null; collectionName: string | null };
 
 export interface SearchHit {
   kind: 'speaker' | 'character' | 'work' | 'collection';
