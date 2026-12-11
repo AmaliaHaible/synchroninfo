@@ -1,7 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import type { Db } from '$lib/db/db';
 import { importMapping } from '$lib/domain/importer';
-import { getCollectionView, getSpeakerView, getWorkView, searchAll } from '$lib/domain/queries';
+import {
+  getCharacterTargets,
+  getCollectionView,
+  getDbSummary,
+  getSpeakerView,
+  getWorkView,
+  searchAll
+} from '$lib/domain/queries';
 import type { RoleEntry } from '$lib/domain/types';
 import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/types';
 import {
@@ -384,5 +391,38 @@ describe('searchAll', () => {
     await createWork(db, { type: 'film', title: 'a_b' });
     await createWork(db, { type: 'film', title: 'axb' });
     expect((await searchAll(db, 'a_b')).map((h) => h.label)).toEqual(['a_b']);
+  });
+});
+
+describe('getDbSummary', () => {
+  it('returns zeros on empty db and counts after import', async () => {
+    const db = await createTestDb();
+    expect(await getDbSummary(db)).toEqual({ works: 0, speakers: 0, collections: 0 });
+    await scenario(db);
+    expect(await getDbSummary(db)).toEqual({ works: 4, speakers: 2, collections: 1 });
+  });
+});
+
+describe('getCharacterTargets', () => {
+  it('resolves collection and work targets with speakers', async () => {
+    const db = await createTestDb();
+    expect((await getCharacterTargets(db, [])).size).toBe(0);
+    const s = await scenario(db);
+    const ironId = await characterId(db, IRON_MAN);
+    const detId = await characterId(db, 'Detective Y');
+
+    const targets = await getCharacterTargets(db, [ironId, detId]);
+    expect(targets.get(ironId)).toEqual({
+      characterId: ironId,
+      targetKind: 'collection',
+      targetId: s.marvel,
+      speakers: [{ id: s.meister, name: 'Tobias Meister' }]
+    });
+    expect(targets.get(detId)).toEqual({
+      characterId: detId,
+      targetKind: 'work',
+      targetId: s.nebenfilm,
+      speakers: [{ id: s.meister, name: 'Tobias Meister' }]
+    });
   });
 });

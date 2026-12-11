@@ -90,3 +90,16 @@ export interface SearchHit {
   label: string;
   sub: string | null;
 }
+
+export interface DbSummary {
+  works: number;
+  speakers: number;
+  collections: number;
+}
+
+export interface CharacterTarget {
+  characterId: number;
+  targetKind: 'collection' | 'work';
+  targetId: number;
+  speakers: { id: number; name: string }[];
+}

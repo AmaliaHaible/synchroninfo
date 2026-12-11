@@ -2,7 +2,9 @@ import type { Db } from '$lib/db/db';
 import type { SourceId, WorkKind } from '$lib/sources/types';
 import { normName } from '$lib/text/normalize';
 import type {
+  CharacterTarget,
   CollectionView,
+  DbSummary,
   RoleEntry,
   SearchHit,
   SpeakerView,
@@ -13,7 +15,9 @@ import type {
 } from './types';
 
 export type {
+  CharacterTarget,
   CollectionView,
+  DbSummary,
   RoleEntry,
   SearchHit,
   SpeakerView,
@@ -399,4 +403,52 @@ export async function searchAll(db: Db, query: string, limit = 50): Promise<Sear
     for (const r of rows) hits.push({ kind, id: r.id, label: r.label, sub: r.sub });
   }
   return hits;
+}
+
+/** Anzahl der Werke, Sprecher und Kollektionen in der lokalen DB (u. a. zur Erkennung einer leeren DB). */
+export async function getDbSummary(db: Db): Promise<DbSummary> {
+  const [w] = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM work');
+  const [s] = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM speaker');
+  const [c] = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM collection');
+  return {
+    works: Number(w?.n ?? 0),
+    speakers: Number(s?.n ?? 0),
+    collections: Number(c?.n ?? 0)
+  };
+}
+
+/** Zielseite (Kollektion oder Werk) und Sprecher zu Rollen-IDs, damit Suchtreffer direkt verlinkt werden können. */
+export async function getCharacterTargets(db: Db, characterIds: number[]): Promise<Map<number, CharacterTarget>> {
+  const out = new Map<number, CharacterTarget>();
+  if (characterIds.length === 0) return out;
+  const marks = characterIds.map(() => '?').join(', ');
+  const chars = await db.select<{ id: number; scope: string }>(
+    `SELECT id, scope FROM character WHERE id IN (${marks})`,
+    characterIds
+  );
+  const speakers = await db.select<{ character_id: number; id: number; name: string }>(
+    `SELECT DISTINCT c.character_id, s.id, s.name
+     FROM credit c JOIN speaker s ON s.id = c.speaker_id
+     WHERE c.character_id IN (${marks}) AND c.hidden = 0
+     ORDER BY s.norm_name, s.id`,
+    characterIds
+  );
+  const byChar = new Map<number, { id: number; name: string }[]>();
+  for (const sp of speakers) {
+    const list = byChar.get(sp.character_id) ?? [];
+    list.push({ id: sp.id, name: sp.name });
+    byChar.set(sp.character_id, list);
+  }
+  for (const ch of chars) {
+    const isCollection = ch.scope.startsWith('c:');
+    const targetId = Number(ch.scope.slice(2));
+    if (!Number.isFinite(targetId)) continue;
+    out.set(ch.id, {
+      characterId: ch.id,
+      targetKind: isCollection ? 'collection' : 'work',
+      targetId,
+      speakers: byChar.get(ch.id) ?? []
+    });
+  }
+  return out;
 }
