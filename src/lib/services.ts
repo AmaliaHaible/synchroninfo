@@ -2,7 +2,7 @@ import type { Db } from '$lib/db/db';
 import { openTauriDb } from '$lib/db/tauri-db';
 import { getSetting } from '$lib/domain/settings';
 import { createTvdbClient, type TvdbClient } from '$lib/meta/tvdb';
-import { createRateLimitedFetcher, tauriRawFetch, type Fetcher } from '$lib/net/fetcher';
+import { createConcurrentFetcher, createRateLimitedFetcher, tauriRawFetch, type Fetcher } from '$lib/net/fetcher';
 import { createSynchronkartei } from '$lib/sources/synchronkartei';
 import type { SourceAdapter, SourceId } from '$lib/sources/types';
 
@@ -22,7 +22,7 @@ async function initServices(): Promise<Services> {
   const synchronkartei = createSynchronkartei(fetcher);
   const adapters: Partial<Record<SourceId, SourceAdapter>> = { synchronkartei };
   const adapterList: SourceAdapter[] = [synchronkartei];
-  const tvdb = createTvdbClient(fetcher, () => getSetting(db, 'tvdbApiKey'));
+  const tvdb = createTvdbClient(createConcurrentFetcher(tauriRawFetch), () => getSetting(db, 'tvdbApiKey'));
   return { db, fetcher, adapters, adapterList, tvdb };
 }
 

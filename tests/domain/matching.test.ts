@@ -80,6 +80,9 @@ function fakeTvdb(over: Partial<TvdbClient> = {}): TvdbClient {
     async search() {
       return [];
     },
+    async searchBoth() {
+      return { hits: [], errors: [] };
+    },
     async lists() {
       return [];
     },

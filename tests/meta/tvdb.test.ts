@@ -6,15 +6,14 @@ import { HttpError, type Fetcher, type FetchInit } from '$lib/net/fetcher';
 import { getSetting, setSetting } from '$lib/domain/settings';
 import { createTestDb } from '../helpers/test-db';
 
-const fx = (name: string) =>
-  JSON.parse(readFileSync(join(__dirname, '../fixtures/tvdb', `${name}.json`), 'utf8'));
+const fx = (name: string) => JSON.parse(readFileSync(join(__dirname, '../fixtures/tvdb', `${name}.json`), 'utf8'));
 
 interface Call {
   url: string;
   init?: FetchInit;
 }
 
-function fakeFetcher(routes: Record<string, unknown | (() => unknown)>) {
+function fakeFetcher(routes: Record<string, unknown | (() => unknown)>, latencyMs = 0) {
   const calls: Call[] = [];
   const fetcher: Fetcher = {
     async text() {
@@ -22,6 +21,7 @@ function fakeFetcher(routes: Record<string, unknown | (() => unknown)>) {
     },
     async json<T>(url: string, init?: FetchInit): Promise<T> {
       calls.push({ url, init });
+      if (latencyMs) await new Promise((r) => setTimeout(r, latencyMs));
       const key = Object.keys(routes).find((k) => url.includes(k));
       if (!key) throw new HttpError(404, url);
       const v = routes[key];
@@ -161,9 +161,7 @@ describe('tvdb client', () => {
       '/login': fx('login'),
       '/search': () => new HttpError(401, 'x')
     });
-    await expect(createTvdbClient(fetcher, key).search('Hulk', 'movie')).rejects.toBeInstanceOf(
-      HttpError
-    );
+    await expect(createTvdbClient(fetcher, key).search('Hulk', 'movie')).rejects.toBeInstanceOf(HttpError);
     expect(calls.filter((c) => c.url.includes('/search'))).toHaveLength(2);
   });
 
@@ -186,9 +184,7 @@ describe('tvdb client', () => {
       { provider: 'tvdb', externalId: '111', name: 'Marvel Cinematic Universe', official: true },
       { provider: 'tvdb', externalId: '222', name: 'Meine Lieblingsfilme', official: false }
     ]);
-    expect(calls.some((c) => c.url === 'https://api4.thetvdb.com/v4/movies/5678/extended')).toBe(
-      true
-    );
+    expect(calls.some((c) => c.url === 'https://api4.thetvdb.com/v4/movies/5678/extended')).toBe(true);
   });
 
   it('lists uses series endpoint and tolerates missing lists', async () => {
@@ -230,34 +226,6 @@ describe('tvdb client', () => {
         releaseDate: '2018-04-08'
       }
     ]);
-  });
-
-  it('listMembers caches results per list for the session', async () => {
-    const { fetcher, calls } = fakeFetcher({
-      '/login': fx('login'),
-      '/lists/111/extended': fx('list-extended'),
-      '/movies/5678/extended': fx('member-movie-5678'),
-      '/series/4321/extended': fx('member-series-4321')
-    });
-    const client = createTvdbClient(fetcher, key);
-    const first = await client.listMembers('111');
-    const before = calls.length;
-    expect(await client.listMembers('111')).toEqual(first);
-    expect(calls.length).toBe(before);
-  });
-
-  it('listMembers does not cache failures', async () => {
-    let fail = true;
-    const { fetcher } = fakeFetcher({
-      '/login': fx('login'),
-      '/lists/111/extended': () => (fail ? new HttpError(500, 'x') : fx('list-extended')),
-      '/movies/5678/extended': fx('member-movie-5678'),
-      '/series/4321/extended': fx('member-series-4321')
-    });
-    const client = createTvdbClient(fetcher, key);
-    await expect(client.listMembers('111')).rejects.toMatchObject({ status: 500 });
-    fail = false;
-    expect(await client.listMembers('111')).toHaveLength(2);
   });
 
   it('listMembers requests short records', async () => {
@@ -311,6 +279,100 @@ describe('tvdb client', () => {
     expect(members.map((m) => `${m.kind}:${m.externalId}`)).toEqual(['series:4321']);
     expect(calls.some((c) => c.url.includes('/movies/'))).toBe(false);
     expect(calls.some((c) => c.url.includes('/series/0'))).toBe(false);
+  });
+});
+
+describe('tvdb client: parallel and combined', () => {
+  it('single login under concurrency', async () => {
+    const { fetcher, calls } = fakeFetcher(
+      { '/login': fx('login'), '/movies/5678/extended': fx('member-movie-5678') },
+      5
+    );
+    const client = createTvdbClient(fetcher, key);
+    await Promise.all(Array.from({ length: 5 }, () => client.details('movie', '5678')));
+    expect(calls.filter((c) => c.url.endsWith('/login'))).toHaveLength(1);
+  });
+
+  it('a failed login is not cached for later calls', async () => {
+    let fail = true;
+    const { fetcher, calls } = fakeFetcher({
+      '/login': () => (fail ? new HttpError(500, 'x') : fx('login')),
+      '/search': fx('search-movie')
+    });
+    const client = createTvdbClient(fetcher, key);
+    await expect(client.search('Hulk', 'movie')).rejects.toMatchObject({ status: 500 });
+    fail = false;
+    expect(await client.search('Hulk', 'movie')).toHaveLength(3);
+    expect(calls.filter((c) => c.url.endsWith('/login'))).toHaveLength(2);
+  });
+
+  it('searchBoth interleaves movie and series hits', async () => {
+    const item = (id: string, name: string) => ({ tvdb_id: id, name });
+    const { fetcher } = fakeFetcher({
+      '/login': fx('login'),
+      '/search': () => null
+    });
+    const routed: Fetcher = {
+      text: fetcher.text,
+      async json<T>(url: string, init?: FetchInit): Promise<T> {
+        if (url.includes('/search')) {
+          return {
+            data: url.includes('type=movie') ? [item('1', 'M1'), item('2', 'M2'), item('3', 'M3')] : [item('10', 'S1')]
+          } as T;
+        }
+        return fetcher.json<T>(url, init);
+      }
+    };
+    const { hits, errors } = await createTvdbClient(routed, key).searchBoth('x');
+    expect(hits.map((h) => `${h.kind}:${h.externalId}`)).toEqual(['movie:1', 'series:10', 'movie:2', 'movie:3']);
+    expect(errors).toEqual([]);
+  });
+
+  it('searchBoth keeps partial results', async () => {
+    const routed: Fetcher = {
+      text: async () => '',
+      async json<T>(url: string): Promise<T> {
+        if (url.endsWith('/login')) return fx('login') as T;
+        if (url.includes('type=series')) throw new HttpError(500, url);
+        return fx('search-movie') as T;
+      }
+    };
+    const { hits, errors } = await createTvdbClient(routed, key).searchBoth('Hulk');
+    expect(hits).toHaveLength(3);
+    expect(hits.every((h) => h.kind === 'movie')).toBe(true);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('searchBoth rethrows MissingApiKeyError', async () => {
+    const { fetcher } = fakeFetcher({});
+    await expect(createTvdbClient(fetcher, async () => null).searchBoth('x')).rejects.toBeInstanceOf(
+      MissingApiKeyError
+    );
+  });
+
+  it('listMembers reports progress in list order', async () => {
+    const { fetcher } = fakeFetcher({
+      '/login': fx('login'),
+      '/lists/111/extended': {
+        data: {
+          entities: [
+            { order: 0, movieId: 5678, seriesId: null },
+            { order: 1, movieId: 9999, seriesId: null },
+            { order: 2, movieId: null, seriesId: 4321 }
+          ]
+        }
+      },
+      '/movies/5678/extended': fx('member-movie-5678'),
+      '/series/4321/extended': fx('member-series-4321')
+    });
+    const progress: [number, number, string | null][] = [];
+    const members = await createTvdbClient(fetcher, key).listMembers('111', (done, total, hit) =>
+      progress.push([done, total, hit?.externalId ?? null])
+    );
+    expect(progress.map((p) => p[0])).toEqual([1, 2, 3]);
+    expect(progress.every((p) => p[1] === 3)).toBe(true);
+    expect(progress.filter((p) => p[2] === null)).toHaveLength(1);
+    expect(members.map((m) => m.externalId)).toEqual(['5678', '4321']);
   });
 });
 

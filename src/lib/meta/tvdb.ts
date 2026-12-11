@@ -1,3 +1,4 @@
+import { errorMessage } from '$lib/errors';
 import { HttpError, type Fetcher } from '$lib/net/fetcher';
 
 const BASE = 'https://api4.thetvdb.com/v4';
@@ -24,7 +25,16 @@ export interface MetaList {
 export interface TvdbClient {
   search(query: string, kind: 'movie' | 'series'): Promise<MetaHit[]>;
   lists(externalId: string, kind: 'movie' | 'series'): Promise<MetaList[]>;
-  listMembers(listId: string): Promise<MetaHit[]>;
+  /** Film- und Serientreffer gemischt (abwechselnd); ein ausgefallener Teil landet in `errors`. */
+  searchBoth(query: string): Promise<{ hits: MetaHit[]; errors: string[] }>;
+  /**
+   * Mitglieder einer Liste in Listenreihenfolge. `onProgress` meldet jedes erledigte Mitglied
+   * (auch übersprungene, dann mit `hit` null) in Abschlussreihenfolge.
+   */
+  listMembers(
+    listId: string,
+    onProgress?: (done: number, total: number, hit: MetaHit | null) => void
+  ): Promise<MetaHit[]>;
   /** Ein Werk mit deutschem Titel und Erscheinungsdatum; null, wenn es bei TVDB nicht (mehr) existiert. */
   details(kind: 'movie' | 'series', externalId: string): Promise<MetaHit | null>;
 }
@@ -97,15 +107,19 @@ function makeHit(
   };
 }
 
-export function createTvdbClient(
-  fetcher: Fetcher,
-  getApiKey: () => Promise<string | null>
-): TvdbClient {
+export function createTvdbClient(fetcher: Fetcher, getApiKey: () => Promise<string | null>): TvdbClient {
   let token: string | null = null;
-  // Pro Sitzung: Listenmitglieder kosten eine Anfrage je Mitglied (1 Anfrage/s), daher nur einmal laden.
-  const memberCache = new Map<string, MetaHit[]>();
+  // Gleichzeitige Aufrufe ohne Token teilen sich eine einzige Anmeldung.
+  let loginInFlight: Promise<string> | null = null;
 
-  async function login(): Promise<string> {
+  function login(): Promise<string> {
+    loginInFlight ??= doLogin().finally(() => {
+      loginInFlight = null;
+    });
+    return loginInFlight;
+  }
+
+  async function doLogin(): Promise<string> {
     const apikey = (await getApiKey())?.trim();
     if (!apikey) throw new MissingApiKeyError();
     const res = await fetcher.json<{ data: { token: string } }>(`${BASE}/login`, {
@@ -155,36 +169,58 @@ export function createTvdbClient(
     const date = kind === 'movie' ? rec.first_release?.date : rec.firstAired;
     return makeHit(kind, id, rec.name, german, rec.year, rec.image, date);
   }
+  async function search(query: string, kind: 'movie' | 'series'): Promise<MetaHit[]> {
+    const params = new URLSearchParams({ query, type: kind, limit: '20' });
+    const res = await get<{ data?: SearchItem[] | null }>(`/search?${params.toString()}`);
+    const hits: MetaHit[] = [];
+    for (const item of res.data ?? []) {
+      const externalId = item.tvdb_id ?? item.id?.replace(/^[a-z]+-/, '');
+      if (!externalId || !item.name) continue;
+      hits.push(
+        makeHit(
+          kind,
+          externalId,
+          item.name,
+          item.translations?.[GERMAN],
+          item.year,
+          item.image_url,
+          item.first_air_time
+        )
+      );
+    }
+    return hits;
+  }
+
+  async function searchBoth(query: string): Promise<{ hits: MetaHit[]; errors: string[] }> {
+    const [movies, series] = await Promise.allSettled([search(query, 'movie'), search(query, 'series')]);
+    const errors: string[] = [];
+    const parts: MetaHit[][] = [];
+    for (const r of [movies, series]) {
+      if (r.status === 'fulfilled') {
+        parts.push(r.value);
+      } else if (r.reason instanceof MissingApiKeyError) {
+        throw r.reason;
+      } else {
+        parts.push([]);
+        errors.push(errorMessage(r.reason));
+      }
+    }
+    const hits: MetaHit[] = [];
+    const [m, s] = parts;
+    for (let i = 0; i < Math.max(m.length, s.length); i++) {
+      if (i < m.length) hits.push(m[i]);
+      if (i < s.length) hits.push(s[i]);
+    }
+    return { hits, errors };
+  }
 
   return {
     details,
-
-    async search(query, kind) {
-      const params = new URLSearchParams({ query, type: kind, limit: '20' });
-      const res = await get<{ data?: SearchItem[] | null }>(`/search?${params.toString()}`);
-      const hits: MetaHit[] = [];
-      for (const item of res.data ?? []) {
-        const externalId = item.tvdb_id ?? item.id?.replace(/^[a-z]+-/, '');
-        if (!externalId || !item.name) continue;
-        hits.push(
-          makeHit(
-            kind,
-            externalId,
-            item.name,
-            item.translations?.[GERMAN],
-            item.year,
-            item.image_url,
-            item.first_air_time
-          )
-        );
-      }
-      return hits;
-    },
+    search,
+    searchBoth,
 
     async lists(externalId, kind) {
-      const res = await get<{ data: ExtendedRecord }>(
-        `/${segment(kind)}/${encodeURIComponent(externalId)}/extended`
-      );
+      const res = await get<{ data: ExtendedRecord }>(`/${segment(kind)}/${encodeURIComponent(externalId)}/extended`);
       return (res.data.lists ?? []).map((l) => ({
         provider: 'tvdb' as const,
         externalId: String(l.id),
@@ -193,20 +229,20 @@ export function createTvdbClient(
       }));
     },
 
-    async listMembers(listId) {
-      const cached = memberCache.get(listId);
-      if (cached) return cached;
+    async listMembers(listId, onProgress) {
       const res = await get<{ data: ListExtended }>(`/lists/${encodeURIComponent(listId)}/extended`);
-      const hits: MetaHit[] = [];
-      for (const e of res.data.entities ?? []) {
-        const kind = e.movieId ? 'movie' : e.seriesId ? 'series' : null;
-        if (!kind) continue;
-        const id = String(kind === 'movie' ? e.movieId : e.seriesId);
-        const hit = await details(kind, id);
-        if (hit) hits.push(hit);
-      }
-      memberCache.set(listId, hits);
-      return hits;
+      const entities = res.data.entities ?? [];
+      let done = 0;
+      // Alle Mitglieder gleichzeitig anstoßen; der Fetcher begrenzt die Parallelität.
+      const results = await Promise.all(
+        entities.map(async (e) => {
+          const kind = e.movieId ? 'movie' : e.seriesId ? 'series' : null;
+          const hit = kind ? await details(kind, String(kind === 'movie' ? e.movieId : e.seriesId)) : null;
+          onProgress?.(++done, entities.length, hit);
+          return hit;
+        })
+      );
+      return results.filter((h): h is MetaHit => h !== null);
     }
   };
 }
