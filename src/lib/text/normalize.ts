@@ -22,11 +22,10 @@ export function normTitle(s: string): string {
 
 /** Liest den ersten "(YYYY…)"-Block: "(2009-2012)", "(2025-)", "(1951)". */
 export function parseYearRange(s: string): { from: number | null; to: number | null } {
-  const m = /\(\s*(\d{4})(?:\s*[-–—]\s*(\d{4})?)?[^)]*\)/u.exec(s);
+  const m = /\(\s*(\d{4})(?!\d)(?:\s*([-–—])\s*(?:(\d{4})(?!\d))?)?[^)]*\)/u.exec(s);
   if (!m) return { from: null, to: null };
   const from = Number(m[1]);
-  const hasDash = /[-–—]/u.test(m[0]);
-  const to = m[2] ? Number(m[2]) : hasDash ? null : from;
+  const to = m[3] ? Number(m[3]) : m[2] ? null : from;
   return { from, to };
 }
 

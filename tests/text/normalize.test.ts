@@ -37,6 +37,15 @@ describe('parseYearRange', () => {
     expect(parseYearRange('')).toEqual({ from: null, to: null });
     expect(parseYearRange('keine Jahre')).toEqual({ from: null, to: null });
   });
+  it('ignores dashes in trailing text', () => {
+    expect(parseYearRange('(1999, TV-Film)')).toEqual({ from: 1999, to: 1999 });
+  });
+  it('accepts an en dash', () => {
+    expect(parseYearRange('(2009–2012)')).toEqual({ from: 2009, to: 2012 });
+  });
+  it('uses only the first group', () => {
+    expect(parseYearRange('Foo (2001) (2005-2007)')).toEqual({ from: 2001, to: 2001 });
+  });
   it('finds the first year group anywhere in the string', () => {
     expect(parseYearRange('Iron Man (2009-2012) [Serie]')).toEqual({ from: 2009, to: 2012 });
   });
@@ -46,5 +55,6 @@ describe('searchText', () => {
   it('joins normalised parts, skipping null/undefined', () => {
     expect(searchText('Iron Man', null, 'Tony Stark')).toBe('iron man tony stark');
     expect(searchText(undefined, 'Müller')).toBe('muller');
+    expect(searchText('Iron', '   ', 'Man')).toBe('iron man');
   });
 });
