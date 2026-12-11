@@ -27,7 +27,10 @@
     }
   }
 
-  afterNavigate(() => {
+  // Nur bei Seitenwechsel neu zählen (nicht bei ?q=-Änderungen der Suche); die Vorschlagsseite meldet selbst.
+  afterNavigate(({ from, to }) => {
+    if (to?.url.pathname === '/vorschlaege') return;
+    if (from && from.url.pathname === to?.url.pathname) return;
     void refreshSuggestionCount();
   });
 

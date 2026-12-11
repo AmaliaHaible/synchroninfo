@@ -216,6 +216,12 @@
       await loadSuggestions(false);
     } catch (e) {
       actionError = errorMessage(e);
+      // Teilweise ausgeführte Schritte sichtbar machen, damit ein erneuter Versuch nicht ins Leere läuft.
+      try {
+        await loadSuggestions(false);
+      } catch {
+        // Fehler oben ist bereits sichtbar.
+      }
     } finally {
       busyRowId = null;
       busyAction = null;
@@ -247,6 +253,12 @@
       await loadSuggestions(false);
     } catch (e) {
       actionError = errorMessage(e);
+      // Teilweise ausgeführte Schritte sichtbar machen, damit ein erneuter Versuch nicht ins Leere läuft.
+      try {
+        await loadSuggestions(false);
+      } catch {
+        // Fehler oben ist bereits sichtbar.
+      }
     } finally {
       busyRowId = null;
       busyAction = null;
@@ -291,6 +303,12 @@
       await loadSuggestions(false);
     } catch (e) {
       actionError = errorMessage(e);
+      // Teilweise ausgeführte Schritte sichtbar machen, damit ein erneuter Versuch nicht ins Leere läuft.
+      try {
+        await loadSuggestions(false);
+      } catch {
+        // Fehler oben ist bereits sichtbar.
+      }
     } finally {
       busyRowId = null;
       busyAction = null;
@@ -319,6 +337,12 @@
       await loadSuggestions(false);
     } catch (e) {
       actionError = errorMessage(e);
+      // Teilweise ausgeführte Schritte sichtbar machen, damit ein erneuter Versuch nicht ins Leere läuft.
+      try {
+        await loadSuggestions(false);
+      } catch {
+        // Fehler oben ist bereits sichtbar.
+      }
     } finally {
       busyRowId = null;
       busyAction = null;
