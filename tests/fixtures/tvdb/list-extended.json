@@ -1,0 +1,12 @@
+{
+  "status": "success",
+  "data": {
+    "id": 111,
+    "name": "Marvel Cinematic Universe",
+    "isOfficial": true,
+    "entities": [
+      { "order": 0, "movieId": 5678, "seriesId": null },
+      { "order": 1, "movieId": null, "seriesId": 4321 }
+    ]
+  }
+}

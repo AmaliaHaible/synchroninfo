@@ -1,0 +1,618 @@
+import { describe, it, expect } from 'vitest';
+import type { Db } from '$lib/db/db';
+import { importMapping, refreshWork } from '$lib/domain/importer';
+import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/types';
+import {
+  addManualCredit,
+  addMapping,
+  createCollection,
+  createWork,
+  deleteManualCredit,
+  deleteWork,
+  findCollectionByRef,
+  mergeSpeakers,
+  removeMapping,
+  renameCharacter,
+  renameCollection,
+  setCreditOverride,
+  setKnown,
+  setMyVersion,
+  setSeen,
+  setWorkCollection,
+  splitSpeakerRef
+} from '$lib/domain/works';
+import { createTestDb } from '../helpers/test-db';
+
+function credit(roleName: string, speakerName: string, n: number, isMain: boolean | null = null): SourceCredit {
+  return {
+    roleName,
+    speakerName,
+    speakerUrl: `https://www.synchronkartei.de/sprecher/${n}`,
+    isMain,
+    position: n,
+    imageUrl: null
+  };
+}
+
+function page(credits: SourceCredit[], versionLabel: string | null = null): SourceWorkPage {
+  return { title: 'Werk', year: 2000, versionLabel, credits };
+}
+
+/** Fake-Adapter: liefert je URL immer dieselbe Seite (beliebig oft wiederholbar). */
+function fakeAdapter(pages: Record<string, SourceWorkPage>): {
+  synchronkartei: SourceAdapter;
+} {
+  return {
+    synchronkartei: {
+      id: 'synchronkartei',
+      kinds: ['film', 'serie'],
+      search: async () => [],
+      fetchWork: async (url) => {
+        const p = pages[url];
+        if (!p) throw new Error(`unbekannte URL ${url}`);
+        return p;
+      }
+    }
+  };
+}
+
+const URL1 = 'https://www.synchronkartei.de/film/1';
+const URL2 = 'https://www.synchronkartei.de/film/2';
+
+async function workWithImport(db: Db, title: string, url: string, adapters: ReturnType<typeof fakeAdapter>) {
+  const workId = await createWork(db, { type: 'film', title });
+  const mappingId = await addMapping(db, workId, 'synchronkartei', url);
+  const r = await importMapping(db, adapters, mappingId);
+  expect(r.error).toBeNull();
+  return { workId, mappingId };
+}
+
+interface CreditView {
+  id: number;
+  mapping_id: number | null;
+  role: string;
+  scope: string;
+  speaker: string;
+  speaker_id: number;
+  character_id: number;
+  is_main: number;
+  hidden: number;
+}
+
+async function credits(db: Db, workId: number): Promise<CreditView[]> {
+  return db.select<CreditView>(
+    `SELECT c.id, c.mapping_id, ch.name AS role, ch.scope, s.name AS speaker, c.speaker_id, c.character_id,
+       c.is_main, c.hidden
+     FROM credit c JOIN character ch ON ch.id = c.character_id JOIN speaker s ON s.id = c.speaker_id
+     WHERE c.work_id = ? ORDER BY c.mapping_id IS NULL, c.mapping_id, c.position`,
+    [workId]
+  );
+}
+
+async function speakerId(db: Db, name: string): Promise<number> {
+  const rows = await db.select<{ id: number }>('SELECT id FROM speaker WHERE name = ? ORDER BY id', [name]);
+  return rows[0].id;
+}
+
+async function characterId(db: Db, scope: string, name: string): Promise<number | null> {
+  const rows = await db.select<{ id: number }>('SELECT id FROM character WHERE scope = ? AND name = ?', [scope, name]);
+  return rows[0]?.id ?? null;
+}
+
+describe('works and collections', () => {
+  it('createWork and createCollection maintain search_text', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, {
+      type: 'film',
+      title: 'Professor Layton und die ewige Diva',
+      originalTitle: 'Eiga Layton Kyōju',
+      year: 2009,
+      manual: true
+    });
+    const [w] = await db.select<{
+      search_text: string;
+      manual: number;
+      year: number;
+    }>('SELECT search_text, manual, year FROM work WHERE id = ?', [workId]);
+    expect(w).toEqual({
+      search_text: 'professor layton und die ewige diva eiga layton kyoju',
+      manual: 1,
+      year: 2009
+    });
+
+    const c = await createCollection(db, 'Layton', {
+      provider: 'tvdb',
+      externalId: '123',
+      name: 'Layton Liste'
+    });
+    expect(await findCollectionByRef(db, 'tvdb', '123')).toBe(c);
+    expect(await findCollectionByRef(db, 'tvdb', '999')).toBeNull();
+    await renameCollection(db, c, 'Professor Layton');
+    const [col] = await db.select<{ name: string; search_text: string }>(
+      'SELECT name, search_text FROM collection WHERE id = ?',
+      [c]
+    );
+    expect(col).toEqual({
+      name: 'Professor Layton',
+      search_text: 'professor layton'
+    });
+
+    await setSeen(db, workId, true);
+    const [seen] = await db.select<{ seen: number }>('SELECT seen FROM work WHERE id = ?', [workId]);
+    expect(seen.seen).toBe(1);
+  });
+
+  it('moving work into collection keeps known roles and rules', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1)])
+    });
+    const { workId } = await workWithImport(db, 'Layton Film', URL1, adapters);
+    const old = (await credits(db, workId))[0];
+    await renameCharacter(db, old.character_id, 'Professor Layton');
+    const ch = await characterId(db, `w:${workId}`, 'Professor Layton');
+    const s = await speakerId(db, 'Mario Hassert');
+    await setKnown(db, ch!, s, true);
+
+    const c = await createCollection(db, 'Layton');
+    await setWorkCollection(db, workId, c);
+
+    const moved = await characterId(db, `c:${c}`, 'Professor Layton');
+    expect(moved).not.toBeNull();
+    expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
+      { character_id: moved, speaker_id: s }
+    ]);
+    expect(await db.select('SELECT scope, from_norm, to_name FROM rename_rule WHERE scope = ?', [`c:${c}`])).toEqual([
+      {
+        scope: `c:${c}`,
+        from_norm: 'hershel layton',
+        to_name: 'Professor Layton'
+      }
+    ]);
+    expect(await db.select('SELECT id FROM character WHERE scope = ?', [`w:${workId}`])).toEqual([]);
+
+    // erneuter Import wendet die Regel im neuen Scope an
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => [r.role, r.scope])).toEqual([['Professor Layton', `c:${c}`]]);
+    expect(await db.select('SELECT character_id FROM known_role')).toEqual([{ character_id: moved }]);
+  });
+
+  it('moving work out of collection keeps its known role', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Tony Stark / Iron Man', 'Tobias Meister', 1)]),
+      [URL2]: page([credit('Tony Stark / Iron Man', 'Tobias Meister', 1)])
+    });
+    const c = await createCollection(db, 'MCU');
+    const a = await createWork(db, { type: 'film', title: 'Iron Man' });
+    const b = await createWork(db, { type: 'film', title: 'Iron Man 2' });
+    await setWorkCollection(db, a, c);
+    await setWorkCollection(db, b, c);
+    await importMapping(db, adapters, await addMapping(db, a, 'synchronkartei', URL1));
+    await importMapping(db, adapters, await addMapping(db, b, 'synchronkartei', URL2));
+    const ch = (await characterId(db, `c:${c}`, 'Tony Stark / Iron Man'))!;
+    const s = await speakerId(db, 'Tobias Meister');
+    await setKnown(db, ch, s, true);
+
+    await setWorkCollection(db, b, null);
+
+    const own = (await characterId(db, `w:${b}`, 'Tony Stark / Iron Man'))!;
+    expect((await credits(db, b)).map((r) => r.character_id)).toEqual([own]);
+    expect(await db.select('SELECT character_id FROM known_role ORDER BY character_id')).toEqual([
+      { character_id: ch },
+      { character_id: own }
+    ]);
+  });
+
+  it('moving work out of collection keeps the collection renames', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1)]),
+      [URL2]: page([credit('Hershel Layton', 'Mario Hassert', 1), credit('Luke Triton', 'Anja Stadlober', 2)])
+    });
+    const c = await createCollection(db, 'Layton');
+    const a = await createWork(db, { type: 'film', title: 'Layton 1' });
+    const b = await createWork(db, { type: 'film', title: 'Layton 2' });
+    await setWorkCollection(db, a, c);
+    await setWorkCollection(db, b, c);
+    await importMapping(db, adapters, await addMapping(db, a, 'synchronkartei', URL1));
+    await importMapping(db, adapters, await addMapping(db, b, 'synchronkartei', URL2));
+    await renameCharacter(db, (await characterId(db, `c:${c}`, 'Hershel Layton'))!, 'Professor Layton');
+    await renameCharacter(db, (await characterId(db, `c:${c}`, 'Luke Triton'))!, 'Luke');
+
+    await setWorkCollection(db, a, null);
+    await refreshWork(db, adapters, a);
+    expect((await credits(db, a)).map((r) => [r.role, r.scope])).toEqual([['Professor Layton', `w:${a}`]]);
+    // nur Regeln zu Quellnamen dieses Werks ziehen mit
+    expect(await db.select('SELECT from_norm, to_name FROM rename_rule WHERE scope = ?', [`w:${a}`])).toEqual([
+      { from_norm: 'hershel layton', to_name: 'Professor Layton' }
+    ]);
+    // die Kollektion behält ihre Regeln
+    await refreshWork(db, adapters, b);
+    expect((await credits(db, b)).map((r) => r.role)).toEqual(['Professor Layton', 'Luke']);
+  });
+
+  it('moving work between collections keeps renames, target rules win', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1), credit('Luke Triton', 'Anja Stadlober', 2)])
+    });
+    const c1 = await createCollection(db, 'Layton Filme');
+    const c2 = await createCollection(db, 'Layton Spiele');
+    const w = await createWork(db, { type: 'film', title: 'Layton' });
+    await setWorkCollection(db, w, c1);
+    await importMapping(db, adapters, await addMapping(db, w, 'synchronkartei', URL1));
+    await renameCharacter(db, (await characterId(db, `c:${c1}`, 'Hershel Layton'))!, 'Professor Layton');
+    await renameCharacter(db, (await characterId(db, `c:${c1}`, 'Luke Triton'))!, 'Luke');
+    await db.execute(
+      "INSERT INTO rename_rule (scope, from_norm, to_name) VALUES (?, 'luke triton', 'Luke Triton (jung)')",
+      [`c:${c2}`]
+    );
+
+    await setWorkCollection(db, w, c2);
+    await refreshWork(db, adapters, w);
+    expect((await credits(db, w)).map((r) => [r.role, r.scope])).toEqual([
+      ['Professor Layton', `c:${c2}`],
+      ['Luke Triton (jung)', `c:${c2}`]
+    ]);
+  });
+
+  it('same role name across works in collection becomes one character', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Tony Stark / Iron Man', 'Tobias Meister', 1)]),
+      [URL2]: page([credit('Tony  Stark / Iron Man', 'Tobias Meister', 1)])
+    });
+    const a = await workWithImport(db, 'Iron Man', URL1, adapters);
+    const b = await workWithImport(db, 'Iron Man 2', URL2, adapters);
+    expect(await db.select('SELECT id FROM character')).toHaveLength(2);
+
+    const c = await createCollection(db, 'MCU');
+    await setWorkCollection(db, a.workId, c);
+    await setWorkCollection(db, b.workId, c);
+
+    const chars = await db.select<{ id: number; scope: string }>('SELECT id, scope FROM character');
+    expect(chars).toHaveLength(1);
+    expect(chars[0].scope).toBe(`c:${c}`);
+    const all = await db.select<{ character_id: number }>('SELECT character_id FROM credit');
+    expect(all).toEqual([{ character_id: chars[0].id }, { character_id: chars[0].id }]);
+  });
+});
+
+describe('characters', () => {
+  it('renameCharacter merges into existing', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1), credit('Professor Layton', 'Mario Hassert', 2)])
+    });
+    const { workId } = await workWithImport(db, 'Layton', URL1, adapters);
+    const [hershel, professor] = await credits(db, workId);
+    const s = await speakerId(db, 'Mario Hassert');
+    await setKnown(db, hershel.character_id, s, true);
+
+    await renameCharacter(db, hershel.character_id, 'Professor Layton');
+
+    const after = await credits(db, workId);
+    expect(after.map((r) => [r.role, r.character_id])).toEqual([
+      ['Professor Layton', professor.character_id],
+      ['Professor Layton', professor.character_id]
+    ]);
+    expect(await db.select('SELECT id FROM character')).toHaveLength(1);
+    expect(await db.select('SELECT character_id FROM known_role')).toEqual([{ character_id: professor.character_id }]);
+
+    await refreshWork(db, adapters, workId);
+    const again = await credits(db, workId);
+    expect(again.map((r) => r.role)).toEqual(['Professor Layton', 'Professor Layton']);
+    expect(await db.select('SELECT id FROM character')).toHaveLength(1);
+  });
+
+  it('renameCharacter with case-only change keeps the character', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('professor layton', 'Mario Hassert', 1)])
+    });
+    const { workId } = await workWithImport(db, 'Layton', URL1, adapters);
+    const [c] = await credits(db, workId);
+    await renameCharacter(db, c.character_id, 'Professor Layton');
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => [r.role, r.character_id])).toEqual([
+      ['Professor Layton', c.character_id]
+    ]);
+  });
+
+  it('renameCharacter without credits renames or merges known role', async () => {
+    const db = await createTestDb();
+    const workId = await createWork(db, { type: 'film', title: 'Werk' });
+    const scope = `w:${workId}`;
+    const s = (await db.execute("INSERT INTO speaker (name, norm_name) VALUES ('S', 's')")).lastInsertId;
+    const lone = (await db.execute("INSERT INTO character (scope, name, norm_name) VALUES (?, 'A', 'a')", [scope]))
+      .lastInsertId;
+    const other = (await db.execute("INSERT INTO character (scope, name, norm_name) VALUES (?, 'C', 'c')", [scope]))
+      .lastInsertId;
+    await setKnown(db, lone, s, true);
+
+    await renameCharacter(db, lone, 'B');
+    expect(await db.select('SELECT name, norm_name FROM character WHERE id = ?', [lone])).toEqual([
+      { name: 'B', norm_name: 'b' }
+    ]);
+
+    await renameCharacter(db, lone, 'c');
+    expect(await db.select('SELECT id FROM character')).toEqual([{ id: other }]);
+    expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
+      { character_id: other, speaker_id: s }
+    ]);
+
+    await setKnown(db, other, s, false);
+    expect(await db.select('SELECT * FROM known_role')).toEqual([]);
+  });
+});
+
+it('case-only rename survives moving into a collection', async () => {
+  const db = await createTestDb();
+  const adapters = fakeAdapter({ [URL1]: page([credit('professor layton', 'Mario Hassert', 1)]) });
+  const { workId } = await workWithImport(db, 'Layton', URL1, adapters);
+  await renameCharacter(db, (await credits(db, workId))[0].character_id, 'Professor Layton');
+
+  const c = await createCollection(db, 'Layton');
+  await setWorkCollection(db, workId, c);
+  expect((await credits(db, workId)).map((r) => [r.role, r.scope])).toEqual([['Professor Layton', `c:${c}`]]);
+  await refreshWork(db, adapters, workId);
+  expect((await credits(db, workId)).map((r) => r.role)).toEqual(['Professor Layton']);
+});
+
+it('renameCharacter without credits repoints rules', async () => {
+  const db = await createTestDb();
+  const adapters = fakeAdapter({ [URL1]: page([credit('Hershel', 'Mario Hassert', 1)]) });
+  const workId = await createWork(db, { type: 'film', title: 'Layton' });
+  const scope = `w:${workId}`;
+  await db.execute("INSERT INTO rename_rule (scope, from_norm, to_name) VALUES (?, 'hershel', 'Hershel Layton')", [
+    scope
+  ]);
+  const s = (await db.execute("INSERT INTO speaker (name, norm_name) VALUES ('S', 's')")).lastInsertId;
+  const lone = (
+    await db.execute("INSERT INTO character (scope, name, norm_name) VALUES (?, 'Hershel Layton', 'hershel layton')", [
+      scope
+    ])
+  ).lastInsertId;
+  await setKnown(db, lone, s, true);
+
+  await renameCharacter(db, lone, 'Professor Layton');
+  await importMapping(db, adapters, await addMapping(db, workId, 'synchronkartei', URL1));
+  expect((await credits(db, workId)).map((r) => [r.role, r.character_id])).toEqual([['Professor Layton', lone]]);
+  expect(await db.select('SELECT id FROM character')).toEqual([{ id: lone }]);
+});
+
+describe('credits', () => {
+  it('addManualCredit survives refresh', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Harry Potter', 'Max Felder', 1)])
+    });
+    const { workId } = await workWithImport(db, 'HP', URL1, adapters);
+    const manualId = await addManualCredit(db, workId, 'Hagrid', 'Manueller Sprecher', true);
+
+    await refreshWork(db, adapters, workId);
+    const rows = await credits(db, workId);
+    expect(rows.map((r) => [r.mapping_id, r.role, r.speaker, r.is_main])).toEqual([
+      [expect.any(Number), 'Harry Potter', 'Max Felder', 0],
+      [null, 'Hagrid', 'Manueller Sprecher', 1]
+    ]);
+    expect(rows[1].id).toBe(manualId);
+
+    await setCreditOverride(db, manualId, { hidden: true, isMain: false });
+    const [m] = await db.select<{ hidden: number; is_main: number }>(
+      'SELECT hidden, is_main FROM credit WHERE id = ?',
+      [manualId]
+    );
+    expect(m).toEqual({ hidden: 1, is_main: 0 });
+    expect(await db.select('SELECT * FROM credit_override')).toEqual([]);
+
+    await deleteManualCredit(db, manualId);
+    expect((await credits(db, workId)).map((r) => r.role)).toEqual(['Harry Potter']);
+    expect(await db.select("SELECT id FROM speaker WHERE name = 'Manueller Sprecher'")).toEqual([]);
+    expect(await db.select("SELECT id FROM character WHERE name = 'Hagrid'")).toEqual([]);
+  });
+
+  it('hide scraped credit via override survives refresh', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Harry Potter', 'Max Felder', 1, true), credit('Ron Weasley', 'Patrick Keller', 2)])
+    });
+    const { workId } = await workWithImport(db, 'HP', URL1, adapters);
+    const [harry, ron] = await credits(db, workId);
+
+    await setCreditOverride(db, ron.id, { hidden: true });
+    await setCreditOverride(db, harry.id, { isMain: false });
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => [r.role, r.hidden, r.is_main])).toEqual([
+      ['Harry Potter', 0, 0],
+      ['Ron Weasley', 1, 0]
+    ]);
+
+    // wieder einblenden: Override verschwindet, wenn alle Felder leer sind
+    const [, ron2] = await credits(db, workId);
+    await setCreditOverride(db, ron2.id, { hidden: null });
+    expect(await db.select('SELECT role_norm FROM credit_override')).toEqual([{ role_norm: 'harry potter' }]);
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId)).map((r) => r.hidden)).toEqual([0, 0]);
+  });
+
+  it('speaker override can be cleared and restores the source speaker', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Harry Potter', 'Max Felder', 1)])
+    });
+    const { workId } = await workWithImport(db, 'HP', URL1, adapters);
+    const [harry] = await credits(db, workId);
+    const other = (await db.execute("INSERT INTO speaker (name, norm_name) VALUES ('Richtig', 'richtig')"))
+      .lastInsertId;
+
+    await setCreditOverride(db, harry.id, { speakerId: other });
+    expect((await credits(db, workId))[0].speaker).toBe('Richtig');
+    await refreshWork(db, adapters, workId);
+    expect((await credits(db, workId))[0].speaker).toBe('Richtig');
+
+    const [now] = await credits(db, workId);
+    await setCreditOverride(db, now.id, { speakerId: null });
+    expect((await credits(db, workId))[0].speaker).toBe('Max Felder');
+    expect(await db.select('SELECT * FROM credit_override')).toEqual([]);
+  });
+});
+
+describe('speakers', () => {
+  it('mergeSpeakers moves refs credits and known', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Harry Potter', 'Max Felder', 1)]),
+      [URL2]: page([credit('Harry Potter', 'Maximilian Felder', 2)])
+    });
+    const a = await workWithImport(db, 'HP1', URL1, adapters);
+    const b = await workWithImport(db, 'HP2', URL2, adapters);
+    const keep = await speakerId(db, 'Max Felder');
+    const merge = await speakerId(db, 'Maximilian Felder');
+    const [bCredit] = await credits(db, b.workId);
+    await setKnown(db, bCredit.character_id, merge, true);
+    await setCreditOverride(db, bCredit.id, { speakerId: merge, isMain: true });
+
+    await mergeSpeakers(db, keep, merge);
+
+    expect(await db.select('SELECT id FROM speaker')).toEqual([{ id: keep }]);
+    expect(await db.select('SELECT speaker_id FROM speaker_ref')).toEqual([{ speaker_id: keep }, { speaker_id: keep }]);
+    expect(await db.select('SELECT speaker_id FROM credit')).toEqual([{ speaker_id: keep }, { speaker_id: keep }]);
+    expect(await db.select('SELECT speaker_id FROM known_role')).toEqual([{ speaker_id: keep }]);
+    expect(await db.select('SELECT speaker_id FROM credit_override')).toEqual([{ speaker_id: keep }]);
+
+    await refreshWork(db, adapters, a.workId);
+    await refreshWork(db, adapters, b.workId);
+    expect(await db.select('SELECT id FROM speaker')).toEqual([{ id: keep }]);
+  });
+
+  it('splitSpeakerRef creates separate speaker and re-import keeps them separate', async () => {
+    const db = await createTestDb();
+    // Gleicher Name, zwei Quellen-URLs (verschiedene Quellen) → automatisch zusammengeführt.
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Harry Potter', 'Max Felder', 1)])
+    });
+    const anisearch: SourceAdapter = {
+      id: 'anisearch',
+      kinds: ['serie'],
+      search: async () => [],
+      fetchWork: async () =>
+        page([
+          {
+            roleName: 'Ash',
+            speakerName: 'Max Felder',
+            speakerUrl: 'https://www.anisearch.de/person/7',
+            isMain: true,
+            position: 1,
+            imageUrl: null
+          }
+        ])
+    };
+    const all = { ...adapters, anisearch };
+    const a = await workWithImport(db, 'HP', URL1, all);
+    const b = await createWork(db, { type: 'serie', title: 'Pokémon' });
+    await importMapping(db, all, await addMapping(db, b, 'anisearch', 'https://www.anisearch.de/anime/1'));
+    const original = await speakerId(db, 'Max Felder');
+    expect(await db.select('SELECT id FROM speaker')).toHaveLength(1);
+    const [aCredit] = await credits(db, a.workId);
+    await setKnown(db, aCredit.character_id, original, true);
+
+    const [ref] = await db.select<{ id: number }>('SELECT id FROM speaker_ref WHERE url = ?', [
+      'https://www.anisearch.de/person/7'
+    ]);
+    const split = await splitSpeakerRef(db, ref.id);
+
+    expect(split).not.toBe(original);
+    expect(await db.select('SELECT name FROM speaker WHERE id = ?', [split])).toEqual([{ name: 'Max Felder' }]);
+    expect((await credits(db, b))[0].speaker_id).toBe(split);
+    expect((await credits(db, a.workId))[0].speaker_id).toBe(original);
+    expect(await db.select('SELECT speaker_id FROM known_role')).toEqual([{ speaker_id: original }]);
+
+    await refreshWork(db, all, a.workId);
+    await refreshWork(db, all, b);
+    expect((await credits(db, b))[0].speaker_id).toBe(split);
+    expect((await credits(db, a.workId))[0].speaker_id).toBe(original);
+    expect(await db.select('SELECT id FROM speaker ORDER BY id')).toEqual([{ id: original }, { id: split }]);
+  });
+});
+
+describe('mappings and deletion', () => {
+  it('removeMapping clears my_version', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Harry Potter', 'Max Felder', 1)], 'Kino'),
+      [URL2]: page([credit('Harry Potter', 'Anderer Sprecher', 2)], 'DVD')
+    });
+    const { workId, mappingId } = await workWithImport(db, 'HP', URL1, adapters);
+    const second = await addMapping(db, workId, 'synchronkartei', URL2, 'DVD');
+    await importMapping(db, adapters, second);
+    await setMyVersion(db, workId, second);
+    expect(await db.select('SELECT my_version_mapping_id AS v FROM work')).toEqual([{ v: second }]);
+
+    await removeMapping(db, second);
+    expect(await db.select('SELECT my_version_mapping_id AS v FROM work')).toEqual([{ v: null }]);
+    expect(await db.select('SELECT id FROM source_mapping')).toEqual([{ id: mappingId }]);
+    expect((await credits(db, workId)).map((r) => r.speaker)).toEqual(['Max Felder']);
+    expect(await db.select("SELECT id FROM speaker WHERE name = 'Anderer Sprecher'")).toEqual([]);
+
+    await setMyVersion(db, workId, mappingId);
+    await setMyVersion(db, workId, null);
+    expect(await db.select('SELECT my_version_mapping_id AS v FROM work')).toEqual([{ v: null }]);
+  });
+
+  it('deleteWork removes credits and orphans', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Harry Potter', 'Max Felder', 1), credit('Ron Weasley', 'Patrick Keller', 2)]),
+      [URL2]: page([credit('Harry Potter', 'Max Felder', 1)])
+    });
+    const a = await workWithImport(db, 'HP1', URL1, adapters);
+    const b = await workWithImport(db, 'HP2', URL2, adapters);
+    const [, ron] = await credits(db, a.workId);
+    await setCreditOverride(db, ron.id, { hidden: true });
+    await renameCharacter(db, ron.character_id, 'Ronald Weasley');
+    await addManualCredit(db, a.workId, 'Hagrid', 'Manueller Sprecher', false);
+
+    await deleteWork(db, a.workId);
+
+    expect(await db.select('SELECT id FROM work')).toEqual([{ id: b.workId }]);
+    expect(await db.select('SELECT work_id FROM source_mapping')).toEqual([{ work_id: b.workId }]);
+    expect(await db.select('SELECT work_id FROM credit')).toEqual([{ work_id: b.workId }]);
+    expect(await db.select('SELECT * FROM credit_override')).toEqual([]);
+    expect(await db.select('SELECT * FROM rename_rule')).toEqual([]);
+    expect(await db.select('SELECT scope FROM character')).toEqual([{ scope: `w:${b.workId}` }]);
+    expect(await db.select('SELECT name FROM speaker')).toEqual([{ name: 'Max Felder' }]);
+  });
+
+  it('deleteWork inside a collection keeps collection rules and known roles', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1)]),
+      [URL2]: page([credit('Hershel Layton', 'Mario Hassert', 1)])
+    });
+    const c = await createCollection(db, 'Layton');
+    const a = await createWork(db, { type: 'film', title: 'Layton 1' });
+    const b = await createWork(db, { type: 'film', title: 'Layton 2' });
+    await setWorkCollection(db, a, c);
+    await setWorkCollection(db, b, c);
+    await importMapping(db, adapters, await addMapping(db, a, 'synchronkartei', URL1));
+    await renameCharacter(db, (await characterId(db, `c:${c}`, 'Hershel Layton'))!, 'Professor Layton');
+    const ch = (await characterId(db, `c:${c}`, 'Professor Layton'))!;
+    const s = await speakerId(db, 'Mario Hassert');
+    await setKnown(db, ch, s, true);
+
+    await deleteWork(db, a);
+
+    expect(await db.select('SELECT scope, from_norm, to_name FROM rename_rule')).toEqual([
+      { scope: `c:${c}`, from_norm: 'hershel layton', to_name: 'Professor Layton' }
+    ]);
+    expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
+      { character_id: ch, speaker_id: s }
+    ]);
+    await importMapping(db, adapters, await addMapping(db, b, 'synchronkartei', URL2));
+    expect((await credits(db, b)).map((r) => [r.role, r.character_id, r.speaker_id])).toEqual([
+      ['Professor Layton', ch, s]
+    ]);
+  });
+});

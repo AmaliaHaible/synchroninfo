@@ -1,0 +1,13 @@
+{
+  "status": "success",
+  "data": {
+    "id": 5678,
+    "name": "Iron Man",
+    "year": "2008",
+    "image": "https://artworks.thetvdb.com/banners/movies/5678/posters/ironman.jpg",
+    "lists": [
+      { "id": 111, "name": "Marvel Cinematic Universe", "isOfficial": true, "overview": "", "url": "marvel-cinematic-universe" },
+      { "id": 222, "name": "Meine Lieblingsfilme", "isOfficial": false, "overview": "", "url": "meine-lieblingsfilme" }
+    ]
+  }
+}

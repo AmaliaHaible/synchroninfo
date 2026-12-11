@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    
+    <meta name="description" content="">
+    <meta name="author" content="Deutsche Synchronkartei">
+
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+    <link rel="manifest" href="/site.webmanifest">
+    <link rel="alternate" type="application/rss+xml" href="/rss">
+    <link rel="search" type="application/opensearchdescription+xml" title="Deutsche Synchronkartei" href="/opensearch.xml">
+
+    <title>Deutsche Synchronkartei | Serien | Iron Man</title>
+    <base href="/" />
+    <link rel="canonical" href="https://www.synchronkartei.de/serie/23541">
+
+    
+    <script src="vendor/js/jquery.min.js" defer></script>
+    <script src="vendor/js/jquery.viewport.min.js" defer></script>
+    <script src="vendor/js/v3/bootstrap.min.js" defer></script>
+    <script src="vendor/js/validator.min.js" defer></script>
+    <script src="vendor/js/bootstrap3-typeahead.min.js" defer></script>
+    
+    <script src="vendor/js/ie10-viewport-bug-workaround.js" defer></script>
+
+    <script src="js/seiyuu.min.ced258ce.js" defer></script>
+
+    
+    <link href="/vendor/css/v3/bootstrap.min.css" rel="stylesheet">
+
+    
+    <link href="/vendor/css/ie10-viewport-bug-workaround.css" rel="stylesheet">
+
+    
+    <link href="/css/seiyuu.min.ced258ce.css" rel="stylesheet">
+
+    
+    
+  </head>
+  <body>
+
+
+    
+    <nav class="navbar navbar-inverse navbar-fixed-top">
+      <div class="container">
+        <div class="navbar-header">
+          <button type="button" class="navbar-toggle collapsed" data-toggle="collapse" data-target="#navbar" aria-expanded="false" aria-controls="navbar">
+            <span class="sr-only">Navigation umschalten</span>
+            <span class="icon-bar"></span>
+            <span class="icon-bar"></span>
+            <span class="icon-bar"></span>
+          </button>
+          <a class="navbar-brand" href="/"><img id="logo" class="hidden-xs hidden-sm" src="img/transparent.gif"><img id="logo-ol" class="visible-xs-inline visible-sm-inline" src="img/transparent.gif"></a>
+        </div>
+        <div id="navbar" class="navbar-collapse collapse">
+          
+          <table id="stats-mini" class="hidden-md hidden-lg">
+            <tr>
+              <td><strong>Besucher:</strong>&nbsp;</td>
+              <td><img src="img/loader-kit.gif" /></td>
+            </tr>
+            <tr>
+              <td><strong>Einträge:</strong>&nbsp;</td>
+              <td><img src="img/loader-kit.gif" /></td>
+            </tr>
+          </table>
+
+          <form class="visible-xs-block visible-sm-block navbar-form navbar-left" role="search" method="get" action="/suche">
+            <div class="form-group">
+              <input data-provide="typeahead" autocomplete="off" type="text" class="form-control suche-typeahead" placeholder="Suche" name="q">
+            </div>
+            <button type="submit" class="btn btn-default">➠</button>
+          </form>
+          <ul class="nav navbar-nav">
+            <li class="dropdown">
+              <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-haspopup="true" aria-expanded="false">Synchron <span class="caret"></span></a>
+              <ul class="dropdown-menu">
+                <li class="dropdown-header">Zum Thema</li>
+                <li><a href="/intro">Intro</a></li>
+                <li><a href="/ueber-uns">Über uns</a></li>
+                <li><a href="/special-thanks">Special Thanks</a></li>
+                <li role="separator" class="divider"></li>
+                <li class="dropdown-header">Verweise</li>
+                <li><a href="/links">Links</a></li>
+                <li><a href="https://www.facebook.com/Synchronkartei" rel="external">Facebook</a></li>
+                <li><a href="https://twitter.com/synchronkartei" rel="external">Twitter</a></li>
+              </ul>
+            </li>
+            <li class="active" class="dropdown">
+              <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-haspopup="true" aria-expanded="false">Kartei <span class="caret"></span></a>
+              <ul class="dropdown-menu">
+                <li><a href="/person">Personen</a></li>
+                <li role="separator" class="divider"></li>
+                <li><a href="/sprecher">Sprecher</a></li>
+                <li><a href="/darsteller">Darsteller</a></li>
+                <li><a href="/dialogbuch">Dialogbuch</a></li>
+                <li><a href="/dialogregie">Dialogregie</a></li>
+                <li role="separator" class="divider"></li>
+                <li><a href="/film">Filme</a></li>
+                <li class="active"><a href="/serie">TV-Serien</a></li>
+                <li role="separator" class="divider"></li>
+                <li><a href="/suche">Suche</a></li>
+                <li role="separator" class="divider"></li>
+                <li><a href="/eintraege">Neue Einträge</a></li>
+                <li role="separator" class="divider"></li>
+                <li><a href="/statistiken">Statistiken</a></li>
+              </ul>
+            </li>
+            <li class="hidden-md"><a href="/wizard">Wizard</a></li>
+            <li class="hidden-md"><a href="/mitmachen">Mitmachen</a></li>
+            <li class="dropdown visible-md-block">
+              <a class="dropdown-toggle" data-toggle="dropdown" role="button" aria-haspopup="true" aria-expanded="false">Mitmachen <span class="caret"></span></a>
+              <ul class="dropdown-menu">
+                <li ><a href="/mitmachen">Mitmachen</a></li>
+                <li><a href="/wizard">Wizard</a></li>
+              </ul>
+            </li>
+            <li class="hidden-md"><a href="/kontakt">Kontakt</a></li>
+            <li class="visible-md-block dropdown">
+              <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-haspopup="true" aria-expanded="false">Rechtliches <span class="caret"></span></a>
+              <ul class="dropdown-menu">
+                <li><a href="/kontakt">Kontakt</a></li>
+                <li><a href="/rechtliche-hinweise">Rechtliche Hinweise</a></li>
+                <li><a href="/rechtliche-hinweise#datenschutzerklaerung">Datenschutzerklärung</a></li>
+                <li><a href="/impressum">Impressum</a></li>
+              </ul>
+            </li>
+            <li class="hidden-md dropdown">
+              <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-haspopup="true" aria-expanded="false">Rechtliches <span class="caret"></span></a>
+              <ul class="dropdown-menu">
+                <li><a href="/rechtliche-hinweise">Rechtliche Hinweise</a></li>
+                <li><a href="/rechtliche-hinweise#datenschutzerklaerung">Datenschutzerklärung</a></li>
+                <li><a href="/impressum">Impressum</a></li>
+              </ul>
+            </li>
+          </ul>
+          <form class="hidden-xs hidden-sm navbar-form navbar-left" role="search" method="get" action="/suche">
+            <div class="form-group">
+              <input data-provide="typeahead" autocomplete="off" type="text" class="form-control suche-typeahead" placeholder="Suche" name="q">
+            </div>
+            <button type="submit" class="btn btn-default">➠</button>
+          </form>
+
+          <table id="stats" class="hidden-xs hidden-sm">
+            <tr>
+              <td><strong>Besucher:</strong>&nbsp;</td>
+              <td><img src="img/loader-kit.gif" /></td>
+            </tr>
+            <tr>
+              <td><strong>Einträge:</strong>&nbsp;</td>
+              <td><img src="img/loader-kit.gif" /></td>
+            </tr>
+          </table>
+
+        </div>
+      </div>
+    </nav>
+    <div class="container">
+
+      <div class="synchro-main">
+
+
+        <div class="page" id="seriendetail">
+
+
+
+          <ol class="breadcrumb">
+
+            <li><a href="/">Start</a></li>
+
+            <li><a href="/serie">Serien</a></li>
+
+            <li class="active">Iron Man</li>
+
+          </ol>
+
+
+
+
+
+            
+            
+            <h1>Iron Man <small>(2010)</small> <a href="/hinweis/serie/23541" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a><a href="/serie/23541/rss" style="padding-left: 0.05em" title="Serie abonnieren"><img class="hinweis" src="img/rss.png" width="16" height="16" /></a></h1>
+            <h3>Marvel Anime: Iron Man</h3>
+            <div><p>Animations-TV-Serie</p></div>
+            
+            
+            
+            
+    
+        <div><p class="semicolon-list">
+            <strong>Synchronfirma: </strong>
+            <ul class="semicolon-list">
+                
+                
+                <li><a href="/synchronfirma/61">Deutsche Synchron Filmgesellschaft mbH &amp; Co. Karlheinz Brunnemann Produktions KG</a>, Berlin</li>
+                
+                
+            </ul>
+        </p></div>
+    
+
+            
+
+<div>
+    <p class="comma-list">
+        <strong>Dialogbuch: </strong>
+        <ul class="comma-list">
+            
+            
+            <li><a href="/person/a8b-nFufb/dialogbuch">Dirk Bublies</a></li>
+            
+            
+        </ul>
+    </p>
+</div>
+
+
+            
+
+<div>
+    <p class="comma-list">
+        <strong>Dialogregie: </strong>
+        <ul class="comma-list">
+            
+            
+            <li><a href="/person/a8b-nFufb/dialogregie">Dirk Bublies</a></li>
+            
+            
+        </ul>
+    </p>
+</div>
+
+
+            
+
+<div><p><strong>Aufrufe: </strong>4.772<small> <a href="/statistiken/aufrufe">(mehr erfahren)</a></small></p></div>
+
+
+            <div><p><strong>Anzahl Sprechrollen: </strong>0</p></div>
+            
+            
+            <div class="clearfix"></div>
+            <br />
+
+
+
+            <ul class="nav nav-tabs">
+              <li role="presentation" class="active"><a>Seriendetails</a></li>
+              
+              <li role="presentation" class="disabled" title="keine Episodeninformationen vorhanden"><a>Episodenliste</a></li>
+              
+            </ul>
+
+
+            <div>
+              <table class="table">
+
+
+                <thead>
+                  <tr>
+                    <th>
+                      Darsteller
+                    </th>
+                    <th>
+                      Sprecher
+                    </th>
+                    <th>
+                      Rolle
+                    </th>
+                    <th>
+                      Staffel
+                    </th>
+                    <th>
+                      Episode
+                    </th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/G4rInNufZ/darsteller">
+                          (Keiji Fujiwara)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/9Hb-nNuBb/sprecher">Peter Lontzek</a></td>
+                    <td>Tony Stark / Iron Man</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/71681" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/T7ZAnFOBZ/darsteller">
+                          (Hiroe Oka)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/TkyQyFOfZ/sprecher">Sarah Riedel</a></td>
+                    <td>Virginia &#39;Pepper&#39; Potts</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/71680" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/8LmInNOBZ/darsteller">
+                          (Marina Inoue)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/RRbKyFOBb/sprecher">Anja Rybiczka</a></td>
+                    <td>Aki</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/79776" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/JziPyFufZ/darsteller">
+                          (Takako Honda)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/OLZKnNuBb/sprecher">Damineh Hojat</a></td>
+                    <td>Dr. Chika Tanaka</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/71719" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/miS-yNuBZ/darsteller">
+                          (Hiroaki Hirata)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/mhywyFufZ/sprecher">Frank-Otto Schenk</a></td>
+                    <td>Ho Yinsen</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/79780" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/ZVbPyFufZ/darsteller">
+                          (Houko Kuwashima)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/Fob-nFufb/sprecher">Sabine Mazay</a></td>
+                    <td>Maria</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/79963" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/9fsPnFufb/darsteller">
+                          (Unshou Ishizuka)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/zMnwyNufb/sprecher">Peter Reinhardt</a></td>
+                    <td>Minister Kuroda</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/71709" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/hi8PyNOfb/darsteller">
+                          (Jin Yamanoi)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/g-DKyNuBb/sprecher">Thomas Schmuckert</a></td>
+                    <td>Nagato Sakurai</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/75515" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/JjhPnFuBb/darsteller">
+                          (Shizuka Itou)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/Ozb-yFOBb/sprecher">Anita Hopt</a></td>
+                    <td>Nanami Ota</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/71717" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/Hz1PyNOfZ/darsteller">
+                          (Shin&#39;ya Fukumatsu)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/9QywnNufZ/sprecher">Lutz Schnell</a></td>
+                    <td>Redakteur Nomura</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/71718" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/lWVPyNOBb/darsteller">
+                          (Ryouka Yuzuki)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/tBnQnFuBZ/sprecher">Schaukje Könning</a></td>
+                    <td>Sandra</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/79778" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      
+                        <a href="/person/jVVInNufZ/darsteller">
+                          (Kenichi Suzumura)
+                        </a>
+                      
+                    </td>
+                    <td><a href="/person/z4yQyFuBb/sprecher">Ricardo Richter</a></td>
+                    <td>Sho</td>
+                    <td></td>
+                    <td></td>
+                    <td><a href="/hinweis/serienrolle/79777" title="Hinweis verfassen"><img class="hinweis" src="img/mistake.png"/></a></td>
+                  </tr>
+
+                </tbody>
+
+              </table>
+
+
+              
+            </div>
+
+
+
+          <div class="ad-ho text-center">
+            <h5><small>Werbung</small></h5>
+            <div class="row">
+              <div class="col-md-3"><div class="ad-box"><div><a href="/werbung/stimmgerecht" rel="external nofollow"><img src="img/ext/stimmgerecht_v1.png" width="234" height="60" title="Agentur Stimmgerecht Berlin: Sprecheragentur &amp; Tonstudio" alt="Stimmgerecht: Sprecheragentur für Synchronsprecher, Werbesprecher &amp; Native Speaker Sprecher"></a></div></div></div>
+              <div class="col-md-3"><div class="ad-box"><div><a href="/werbung/sprecherkartei" rel="external nofollow"><img src="img/ext/carpediem_2.gif" width="234" height="60" title="Sprecherkartei.de - das Original seit 1997 | Sprecher für Werbung & Filme | Synchronsprecher | Sprachaufnahmen aller Art 2.000 Sprecher &amp; Synchronsprecher | 100 Sprachen | ✓ Tonstudio ✓ Agentur ✓ Sprecherverzeichnis ✓ Service ✓ Auswahl ✓ Qualität ✓" alt="sprecherdatei.de"></a></div></div></div>
+              <div class="col-md-3"><div class="ad-box"><div><a href="/werbung/carpediem" rel="external nofollow"><img src="img/ext/carpediem.gif" width="234" height="60" alt="www.carpe-diem-studios.de" /></a></div></div></div>
+              <div class="col-md-3"><div class="ad-box"><div><a href="/werbung/sprecherdatei" rel="external nofollow"><img src="img/ext/sprecherdatei.png" width="234" height="60" title="Synchronsprecher direkt buchen" alt="sprecherdatei.de - Synchronsprecher direkt buchen!"></a></div></div></div>
+            </div>
+          </div>
+
+
+
+
+<br />
+<div class="alert alert-info">
+  Die Besetzungsangaben basieren auf unterschiedlichen Quellen und bieten insbesondere vor der Erstaufführung keinerlei Garantie auf Vollständigkeit oder Korrektheit.
+</div>
+
+
+<br />
+
+<br />
+
+
+        <div class="footer">
+          <hr />
+          <p>Copyright &copy; 1997-2026 Deutsche Synchronkartei
+            <br />Build-Datum: 08.12.2026 22:25:12 CET, Version: <code>ced258ce</code>
+            <br /><a href="/login">Staff-Login</a>
+          </p>
+        </div>
+
+        </div>
+
+      </div>
+
+    </div>
+
+  </body>
+</html>
+

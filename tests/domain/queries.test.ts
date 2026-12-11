@@ -1,0 +1,454 @@
+import { describe, it, expect } from 'vitest';
+import type { Db } from '$lib/db/db';
+import { importMapping } from '$lib/domain/importer';
+import {
+  getCharacterTargets,
+  getCollectionView,
+  getDbSummary,
+  getSpeakerView,
+  getWorkView,
+  listCollections,
+  searchAll
+} from '$lib/domain/queries';
+import type { RoleEntry } from '$lib/domain/types';
+import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/types';
+import {
+  addManualCredit,
+  addMapping,
+  createCollection,
+  createWork,
+  setCreditOverride,
+  setKnown,
+  setMyVersion,
+  setSeen,
+  setWorkCollection
+} from '$lib/domain/works';
+import { createTestDb } from '../helpers/test-db';
+
+const SPEAKERS: Record<string, number> = { 'Tobias Meister': 1, 'Katrin Fröhlich': 2, 'Andere Person': 3 };
+
+function credit(roleName: string, speakerName: string, position: number, isMain: boolean | null = null): SourceCredit {
+  return {
+    roleName,
+    speakerName,
+    speakerUrl: `https://www.synchronkartei.de/sprecher/${SPEAKERS[speakerName]}`,
+    isMain,
+    position,
+    imageUrl: null
+  };
+}
+
+/** Fake-Adapter, der je URL die hinterlegte Seite liefert. */
+function fakeAdapter(pages: Map<string, SourceWorkPage>): SourceAdapter {
+  return {
+    id: 'synchronkartei',
+    kinds: ['film', 'serie'],
+    search: async () => [],
+    fetchWork: async (url) => {
+      const p = pages.get(url);
+      if (!p) throw new Error(`unbekannt: ${url}`);
+      return p;
+    }
+  };
+}
+
+/** Legt eine Synchronkartei-Zuordnung an und importiert die Besetzung. */
+async function importCast(
+  db: Db,
+  workId: number,
+  credits: SourceCredit[],
+  versionLabel: string | null = null,
+  url = `https://www.synchronkartei.de/film/${workId}`
+): Promise<number> {
+  const mappingId = await addMapping(db, workId, 'synchronkartei', url);
+  const pages = new Map([[url, { title: 'Werk', year: null, versionLabel, credits }]]);
+  const r = await importMapping(db, { synchronkartei: fakeAdapter(pages) }, mappingId);
+  expect(r.error).toBeNull();
+  return mappingId;
+}
+
+async function speakerId(db: Db, name: string): Promise<number> {
+  const rows = await db.select<{ id: number }>('SELECT id FROM speaker WHERE name = ?', [name]);
+  return rows[0].id;
+}
+
+async function characterId(db: Db, name: string): Promise<number> {
+  const rows = await db.select<{ id: number }>('SELECT id FROM character WHERE name = ?', [name]);
+  return rows[0].id;
+}
+
+function summary(entries: RoleEntry[]): { name: string; works: string[] }[] {
+  return entries.map((e) => ({ name: e.characterName, works: e.works.map((w) => w.title) }));
+}
+
+const IRON_MAN = 'Tony Stark / Iron Man';
+
+/** Szenario aus der Spec: Tobias Meister als Iron Man in drei Marvel-Filmen (zwei gesehen), Detective Y in Nebenfilm X. */
+async function scenario(db: Db) {
+  const marvel = await createCollection(db, 'Marvel');
+  const films: [string, number, boolean][] = [
+    ['Iron Man', 2008, true],
+    ['Avengers', 2012, true],
+    ['Iron Man 3', 2013, false]
+  ];
+  const ids: number[] = [];
+  for (const [title, year, seen] of films) {
+    const id = await createWork(db, { type: 'film', title, year });
+    await setWorkCollection(db, id, marvel);
+    await setSeen(db, id, seen);
+    await importCast(db, id, [credit(IRON_MAN, 'Tobias Meister', 1, true), credit('Pepper Potts', 'Katrin Fröhlich', 2)]);
+    ids.push(id);
+  }
+  const nebenfilm = await createWork(db, { type: 'film', title: 'Nebenfilm X', year: 2015 });
+  await importCast(db, nebenfilm, [credit('Detective Y', 'Tobias Meister', 1)]);
+  const meister = await speakerId(db, 'Tobias Meister');
+  return { marvel, ironMan: ids[0], avengers: ids[1], ironMan3: ids[2], nebenfilm, meister };
+}
+
+describe('getSpeakerView', () => {
+  it('returns null for unknown speaker', async () => {
+    const db = await createTestDb();
+    expect(await getSpeakerView(db, 999)).toBeNull();
+  });
+
+  it('known roles section', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    await setKnown(db, await characterId(db, IRON_MAN), s.meister, true);
+
+    const view = (await getSpeakerView(db, s.meister))!;
+    expect(view.name).toBe('Tobias Meister');
+    expect(view.refs).toEqual([
+      expect.objectContaining({ source: 'synchronkartei', url: 'https://www.synchronkartei.de/sprecher/1' })
+    ]);
+    expect(view.known).toHaveLength(1);
+    const known = view.known[0];
+    expect(known.characterName).toBe(IRON_MAN);
+    expect(known.collectionId).toBe(s.marvel);
+    expect(known.collectionName).toBe('Marvel');
+    expect(known.isMain).toBe(true);
+    expect(known.works.map((w) => w.title)).toEqual(['Iron Man 3', 'Avengers', 'Iron Man']);
+    expect(summary(view.seen.film)).toEqual([]);
+    expect(summary(view.other.film)).toEqual([{ name: 'Detective Y', works: ['Nebenfilm X'] }]);
+  });
+
+  it('seen and other split', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+
+    const view = (await getSpeakerView(db, s.meister))!;
+    expect(view.known).toEqual([]);
+    expect(summary(view.seen.film)).toEqual([{ name: IRON_MAN, works: ['Avengers', 'Iron Man'] }]);
+    expect(view.seen.film[0].isMain).toBe(true);
+    expect(view.seen.film[0].collectionName).toBe('Marvel');
+    // Hauptrolle zuerst, auch wenn Nebenfilm X jünger ist.
+    expect(summary(view.other.film)).toEqual([
+      { name: IRON_MAN, works: ['Iron Man 3'] },
+      { name: 'Detective Y', works: ['Nebenfilm X'] }
+    ]);
+    expect(view.other.film[1].collectionId).toBeNull();
+    expect(view.other.film[1].collectionName).toBeNull();
+    expect(view.seen.serie).toEqual([]);
+    expect(view.other.spiel).toEqual([]);
+  });
+
+  it('sorts non-main entries by most recent year', async () => {
+    const db = await createTestDb();
+    const old = await createWork(db, { type: 'film', title: 'Alt', year: 1990 });
+    const recent = await createWork(db, { type: 'film', title: 'Neu', year: 2020 });
+    const undated = await createWork(db, { type: 'film', title: 'Ohne Jahr' });
+    await importCast(db, old, [credit('Rolle Alt', 'Tobias Meister', 1)]);
+    await importCast(db, undated, [credit('Rolle Ohne', 'Tobias Meister', 1)]);
+    await importCast(db, recent, [credit('Rolle Neu', 'Tobias Meister', 1)]);
+
+    const view = (await getSpeakerView(db, await speakerId(db, 'Tobias Meister')))!;
+    expect(view.other.film.map((e) => e.characterName)).toEqual(['Rolle Neu', 'Rolle Alt', 'Rolle Ohne']);
+  });
+
+  it('groups by work type', async () => {
+    const db = await createTestDb();
+    const serie = await createWork(db, { type: 'serie', title: 'Eine Serie', year: 2001 });
+    await setSeen(db, serie, true);
+    await addManualCredit(db, serie, 'Held', 'Tobias Meister', false);
+    const spiel = await createWork(db, { type: 'spiel', title: 'Ein Spiel', year: 2002 });
+    await addManualCredit(db, spiel, 'Spielheld', 'Tobias Meister', true);
+
+    const view = (await getSpeakerView(db, await speakerId(db, 'Tobias Meister')))!;
+    expect(summary(view.seen.serie)).toEqual([{ name: 'Held', works: ['Eine Serie'] }]);
+    expect(summary(view.other.spiel)).toEqual([{ name: 'Spielheld', works: ['Ein Spiel'] }]);
+    expect(view.other.spiel[0].isMain).toBe(true);
+    expect(view.other.spiel[0].versionLabels).toEqual([]);
+    expect(view.seen.film).toEqual([]);
+  });
+
+  it('my version excludes other dub from seen', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'film', title: 'Klassiker', year: 1980 });
+    await setSeen(db, work, true);
+    const a = await importCast(
+      db,
+      work,
+      [credit('Held', 'Tobias Meister', 1)],
+      'Kinofassung',
+      'https://www.synchronkartei.de/film/klassiker-a'
+    );
+    await importCast(
+      db,
+      work,
+      [credit('Held', 'Katrin Fröhlich', 1)],
+      'TV-Fassung',
+      'https://www.synchronkartei.de/film/klassiker-b'
+    );
+    const froehlich = await speakerId(db, 'Katrin Fröhlich');
+
+    let view = (await getSpeakerView(db, froehlich))!;
+    expect(summary(view.seen.film)).toEqual([{ name: 'Held', works: ['Klassiker'] }]);
+    expect(view.seen.film[0].versionLabels).toEqual(['TV-Fassung']);
+
+    await setMyVersion(db, work, a);
+    view = (await getSpeakerView(db, froehlich))!;
+    expect(view.seen.film).toEqual([]);
+    expect(summary(view.other.film)).toEqual([{ name: 'Held', works: ['Klassiker'] }]);
+
+    const meister = (await getSpeakerView(db, await speakerId(db, 'Tobias Meister')))!;
+    expect(summary(meister.seen.film)).toEqual([{ name: 'Held', works: ['Klassiker'] }]);
+    expect(meister.seen.film[0].versionLabels).toEqual(['Kinofassung']);
+  });
+
+  it('seen entry shows only labels of seen versions', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'film', title: 'Klassiker', year: 1980 });
+    await setSeen(db, work, true);
+    const a = await importCast(
+      db,
+      work,
+      [credit('Held', 'Tobias Meister', 1)],
+      'Kinofassung',
+      'https://www.synchronkartei.de/film/klassiker-a'
+    );
+    await importCast(
+      db,
+      work,
+      [credit('Held', 'Tobias Meister', 1)],
+      'TV-Fassung',
+      'https://www.synchronkartei.de/film/klassiker-b'
+    );
+    await setMyVersion(db, work, a);
+
+    const view = (await getSpeakerView(db, await speakerId(db, 'Tobias Meister')))!;
+    expect(summary(view.seen.film)).toEqual([{ name: 'Held', works: ['Klassiker'] }]);
+    expect(view.seen.film[0].versionLabels).toEqual(['Kinofassung']);
+    expect(view.other.film).toEqual([]);
+  });
+
+  it('manual credits count as seen even with a chosen version', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'film', title: 'Klassiker', year: 1980 });
+    await setSeen(db, work, true);
+    const a = await importCast(db, work, [credit('Held', 'Tobias Meister', 1)], 'Kinofassung');
+    await setMyVersion(db, work, a);
+    await addManualCredit(db, work, 'Nebenfigur', 'Katrin Fröhlich', false);
+
+    const view = (await getSpeakerView(db, await speakerId(db, 'Katrin Fröhlich')))!;
+    expect(summary(view.seen.film)).toEqual([{ name: 'Nebenfigur', works: ['Klassiker'] }]);
+  });
+
+  it('hidden credits excluded', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    const [c] = await db.select<{ id: number }>('SELECT id FROM credit WHERE work_id = ? AND speaker_id = ?', [
+      s.nebenfilm,
+      s.meister
+    ]);
+    await setCreditOverride(db, c.id, { hidden: true });
+
+    const view = (await getSpeakerView(db, s.meister))!;
+    expect(summary(view.other.film)).toEqual([{ name: IRON_MAN, works: ['Iron Man 3'] }]);
+  });
+});
+
+describe('getWorkView', () => {
+  it('returns null for unknown work', async () => {
+    const db = await createTestDb();
+    expect(await getWorkView(db, 999)).toBeNull();
+  });
+
+  it('lists work, collection, mappings and all credits', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    await setKnown(db, await characterId(db, IRON_MAN), s.meister, true);
+    const [pepper] = await db.select<{ id: number }>(
+      "SELECT c.id FROM credit c JOIN character ch ON ch.id = c.character_id WHERE c.work_id = ? AND ch.name = 'Pepper Potts'",
+      [s.avengers]
+    );
+    await setCreditOverride(db, pepper.id, { hidden: true });
+    await addManualCredit(db, s.avengers, 'Nick Fury', 'Andere Person', false);
+
+    const view = (await getWorkView(db, s.avengers))!;
+    expect(view.work).toMatchObject({ id: s.avengers, type: 'film', title: 'Avengers', year: 2012, seen: 1 });
+    expect(view.collection).toEqual({ id: s.marvel, name: 'Marvel' });
+    expect(view.mappings).toHaveLength(1);
+    expect(view.mappings[0]).toMatchObject({ source: 'synchronkartei', lastError: null });
+    expect(view.mappings[0].lastFetchedAt).not.toBeNull();
+    expect(
+      view.credits.map((c) => [c.characterName, c.speakerName, c.isMain, c.hidden, c.manual, c.known])
+    ).toEqual([
+      [IRON_MAN, 'Tobias Meister', true, false, false, true],
+      ['Pepper Potts', 'Katrin Fröhlich', false, true, false, false],
+      ['Nick Fury', 'Andere Person', false, false, true, false]
+    ]);
+  });
+
+  it('work without collection', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    const view = (await getWorkView(db, s.nebenfilm))!;
+    expect(view.collection).toBeNull();
+    expect(view.credits.map((c) => c.characterName)).toEqual(['Detective Y']);
+  });
+});
+
+describe('getCollectionView', () => {
+  it('returns null for unknown collection', async () => {
+    const db = await createTestDb();
+    expect(await getCollectionView(db, 999)).toBeNull();
+  });
+
+  it('getCollectionView lists works without mappings', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    const bare = await createWork(db, { type: 'film', title: 'Ohne Zuordnung', year: 2019 });
+    await setWorkCollection(db, bare, s.marvel);
+    await setKnown(db, await characterId(db, IRON_MAN), s.meister, true);
+
+    const view = (await getCollectionView(db, s.marvel))!;
+    expect(view.name).toBe('Marvel');
+    expect(view.refs).toEqual([]);
+    expect(view.works.map((w) => [w.title, w.seen, w.mappingCount])).toEqual([
+      ['Iron Man', true, 1],
+      ['Avengers', true, 1],
+      ['Iron Man 3', false, 1],
+      ['Ohne Zuordnung', false, 0]
+    ]);
+    expect(view.characters.map((c) => c.name)).toEqual(['Pepper Potts', IRON_MAN]);
+    const iron = view.characters[1];
+    expect(iron.speakers).toEqual([{ id: s.meister, name: 'Tobias Meister', known: true }]);
+    expect(iron.works.map((w) => w.title)).toEqual(['Iron Man', 'Avengers', 'Iron Man 3']);
+  });
+
+  it('includes refs', async () => {
+    const db = await createTestDb();
+    const id = await createCollection(db, 'Marvel', { provider: 'tvdb', externalId: '42', name: 'MCU' });
+    const view = (await getCollectionView(db, id))!;
+    expect(view.refs).toEqual([{ provider: 'tvdb', externalId: '42', name: 'MCU' }]);
+    expect(view.works).toEqual([]);
+    expect(view.characters).toEqual([]);
+  });
+});
+
+describe('searchAll', () => {
+  it('searchAll finds partial and accent-insensitive', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+
+    expect(await searchAll(db, 'frohl')).toEqual([
+      { kind: 'speaker', id: await speakerId(db, 'Katrin Fröhlich'), label: 'Katrin Fröhlich', sub: null }
+    ]);
+    expect(await searchAll(db, 'iron')).toEqual([
+      { kind: 'character', id: await characterId(db, IRON_MAN), label: IRON_MAN, sub: 'Marvel' },
+      { kind: 'work', id: s.ironMan, label: 'Iron Man', sub: '2008' },
+      { kind: 'work', id: s.ironMan3, label: 'Iron Man 3', sub: '2013' }
+    ]);
+  });
+
+  it('requires all parts and orders kinds', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    expect((await searchAll(db, 'MAN  iron 3')).map((h) => h.label)).toEqual(['Iron Man 3']);
+    expect((await searchAll(db, 'marv')).map((h) => [h.kind, h.id])).toEqual([['collection', s.marvel]]);
+    expect((await searchAll(db, 'detective')).map((h) => h.sub)).toEqual(['Nebenfilm X']);
+    expect((await searchAll(db, 'e')).map((h) => [h.kind, h.label])).toEqual([
+      ['speaker', 'Tobias Meister'],
+      ['character', 'Detective Y'],
+      ['character', 'Pepper Potts'],
+      ['work', 'Avengers'],
+      ['work', 'Nebenfilm X'],
+      ['collection', 'Marvel']
+    ]);
+  });
+
+  it('empty query and limit', async () => {
+    const db = await createTestDb();
+    await scenario(db);
+    expect(await searchAll(db, '   ')).toEqual([]);
+    expect((await searchAll(db, 'e', 3)).map((h) => h.label)).toEqual(['Tobias Meister', 'Detective Y', 'Pepper Potts']);
+  });
+
+  it('restricts to the given kinds so earlier kinds cannot starve the limit', async () => {
+    const db = await createTestDb();
+    const s = await scenario(db);
+    // Ohne Einschränkung füllen Sprecher und Rollen das Limit.
+    expect((await searchAll(db, 'e', 3)).map((h) => h.kind)).toEqual(['speaker', 'character', 'character']);
+    expect((await searchAll(db, 'e', 3, ['work'])).map((h) => h.label)).toEqual(['Avengers', 'Nebenfilm X']);
+    expect((await searchAll(db, 'marv', 50, ['work', 'speaker'])).map((h) => h.kind)).toEqual([]);
+    expect((await searchAll(db, 'marv', 50, ['collection'])).map((h) => h.id)).toEqual([s.marvel]);
+  });
+
+  it('treats LIKE wildcards literally', async () => {
+    const db = await createTestDb();
+    await createWork(db, { type: 'film', title: '100% Wolf' });
+    await createWork(db, { type: 'film', title: '100 Wolf' });
+    expect((await searchAll(db, '100%')).map((h) => h.label)).toEqual(['100% Wolf']);
+    await createWork(db, { type: 'film', title: 'a_b' });
+    await createWork(db, { type: 'film', title: 'axb' });
+    expect((await searchAll(db, 'a_b')).map((h) => h.label)).toEqual(['a_b']);
+  });
+});
+
+describe('getDbSummary', () => {
+  it('returns zeros on empty db and counts after import', async () => {
+    const db = await createTestDb();
+    expect(await getDbSummary(db)).toEqual({ works: 0, speakers: 0, collections: 0 });
+    await scenario(db);
+    expect(await getDbSummary(db)).toEqual({ works: 4, speakers: 2, collections: 1 });
+  });
+});
+
+describe('getCharacterTargets', () => {
+  it('resolves collection and work targets with speakers', async () => {
+    const db = await createTestDb();
+    expect((await getCharacterTargets(db, [])).size).toBe(0);
+    const s = await scenario(db);
+    const ironId = await characterId(db, IRON_MAN);
+    const detId = await characterId(db, 'Detective Y');
+
+    const targets = await getCharacterTargets(db, [ironId, detId]);
+    expect(targets.get(ironId)).toEqual({
+      characterId: ironId,
+      targetKind: 'collection',
+      targetId: s.marvel,
+      speakers: [{ id: s.meister, name: 'Tobias Meister' }]
+    });
+    expect(targets.get(detId)).toEqual({
+      characterId: detId,
+      targetKind: 'work',
+      targetId: s.nebenfilm,
+      speakers: [{ id: s.meister, name: 'Tobias Meister' }]
+    });
+  });
+});
+
+describe('listCollections', () => {
+  it('returns collections sorted case-insensitively by name', async () => {
+    const db = await createTestDb();
+    expect(await listCollections(db)).toEqual([]);
+    const starWars = await createCollection(db, 'Star Wars');
+    const anime = await createCollection(db, 'anime');
+    const marvel = await createCollection(db, 'Marvel');
+    expect(await listCollections(db)).toEqual([
+      { id: anime, name: 'anime' },
+      { id: marvel, name: 'Marvel' },
+      { id: starWars, name: 'Star Wars' }
+    ]);
+  });
+});

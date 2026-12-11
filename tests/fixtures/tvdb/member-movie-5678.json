@@ -1,0 +1,17 @@
+{
+  "status": "success",
+  "data": {
+    "id": 5678,
+    "name": "Iron Man",
+    "year": "2008",
+    "image": "https://artworks.thetvdb.com/banners/movies/5678/posters/ironman.jpg",
+    "translations": {
+      "nameTranslations": [
+        { "name": "Iron Man", "language": "deu", "isPrimary": false },
+        { "name": "Iron Man", "language": "fra", "isPrimary": false }
+      ],
+      "overviewTranslations": [],
+      "aliases": []
+    }
+  }
+}

@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest';
+import { migrate } from '$lib/db/schema';
+import { createTestDb } from '../helpers/test-db';
+
+const TABLES = [
+  'setting',
+  'collection',
+  'collection_ref',
+  'work',
+  'source_mapping',
+  'speaker',
+  'speaker_ref',
+  'character',
+  'rename_rule',
+  'credit',
+  'credit_override',
+  'known_role'
+];
+
+describe('schema', () => {
+  it('migrate creates all tables', async () => {
+    const db = await createTestDb();
+    const rows = await db.select<{ name: string }>("select name from sqlite_master where type='table'");
+    const names = rows.map((r) => r.name);
+    for (const t of TABLES) expect(names).toContain(t);
+    expect(names).toHaveLength(12);
+    const idx = await db.select<{ name: string }>("select name from sqlite_master where type='index' and name = 'speaker_norm'");
+    expect(idx).toHaveLength(1);
+  });
+
+  it('migration 2 adds lookup indexes', async () => {
+    const db = await createTestDb();
+    const rows = await db.select<{ name: string }>("select name from sqlite_master where type='index'");
+    const names = rows.map((r) => r.name);
+    for (const i of ['credit_speaker', 'credit_work', 'credit_character', 'character_scope']) expect(names).toContain(i);
+  });
+
+  it('migrate is idempotent', async () => {
+    const db = await createTestDb();
+    await expect(migrate(db)).resolves.toBeUndefined();
+    await expect(migrate(db)).resolves.toBeUndefined();
+    const rows = await db.select<{ user_version: number }>('PRAGMA user_version');
+    expect(rows[0].user_version).toBe(2);
+  });
+
+  it('execute returns lastInsertId', async () => {
+    const db = await createTestDb();
+    const res = await db.execute('insert into collection (name) values (?)', ['Test']);
+    expect(res.lastInsertId).toBe(1);
+    expect(res.rowsAffected).toBe(1);
+    const rows = await db.select('select * from collection');
+    expect(rows).toEqual([{ id: 1, name: 'Test', search_text: '' }]);
+  });
+});
