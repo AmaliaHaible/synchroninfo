@@ -10,7 +10,10 @@
     findRenameTarget,
     getWorkView,
     listCollections,
+    listMergedNames,
+    searchAll,
     type CastRow,
+    type SearchHit,
     type WorkView
   } from '$lib/domain/queries';
   import {
@@ -21,12 +24,15 @@
     deleteManualCredit,
     deleteWork,
     removeMapping,
+    removeRenameRule,
     renameCharacter,
     setKnown,
     setMyVersion,
     setReleaseDate,
+    setRoleNote,
     setRowHidden,
     setRowMain,
+    setRowSpeaker,
     setSeen,
     setWorkCollection
   } from '$lib/domain/works';
@@ -34,6 +40,7 @@
   import { getServices, serialize } from '$lib/services';
   import type { SourceId } from '$lib/sources/types';
   import { sourceLabel, workKindLabel } from '$lib/sources/urls';
+  import { normName } from '$lib/text/normalize';
 
   const dateFormatter = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium',
@@ -104,11 +111,35 @@
   let anisearchUrlAdding = $state(false);
   let anisearchSeq = 0;
 
-  // Rolle umbenennen (Inline)
+  // Rolle umbenennen & Zusammenführungen aufheben (Inline)
   let renamingRowKey = $state<string | null>(null);
   let renameValue = $state('');
   let renameSaving = $state(false);
   let renameError = $state<string | null>(null);
+  // Zielrolle, mit der die Umbenennung zusammenfallen würde (zweiter Klick bestätigt).
+  let renameMergeTarget = $state<{ id: number; name: string } | null>(null);
+  let mergedNames = $state<{ ruleId: number; fromName: string }[]>([]);
+  let mergedNamesError = $state<string | null>(null);
+  let confirmUnmergeRule = $state<{ ruleId: number; fromName: string } | null>(null);
+  let unmergingRuleId = $state<number | null>(null);
+  let mergedNamesSeq = 0;
+
+  // Zeitraum-Notiz (Inline)
+  let editingNoteRowKey = $state<string | null>(null);
+  let noteInput = $state('');
+  let noteSaving = $state(false);
+  let noteError = $state<string | null>(null);
+
+  // Sprecher korrigieren (Inline)
+  let correctingRowKey = $state<string | null>(null);
+  let speakerQuery = $state('');
+  let speakerHits = $state<SearchHit[]>([]);
+  let speakerSearching = $state(false);
+  let speakerSearchError = $state<string | null>(null);
+  let speakerSaving = $state(false);
+  let speakerEditError = $state<string | null>(null);
+  let speakerHighlightIndex = $state(-1);
+  let speakerSearchSeq = 0;
 
   // Manuelle Besetzung hinzufügen
   let manualRole = $state('');
@@ -174,6 +205,12 @@
 
   const visibleRows = $derived(view ? sortRows(view.rows.filter((r) => !r.hidden)) : []);
   const hiddenRows = $derived(view ? view.rows.filter((r) => r.hidden) : []);
+  const correctingRow = $derived(
+    correctingRowKey != null && view ? (view.rows.find((r) => r.key === correctingRowKey) ?? null) : null
+  );
+  const workBusy = $derived(
+    refreshing || addingUrl || busyMappingId != null || anisearchImporting || anisearchUrlAdding
+  );
   const isSeen = $derived(view ? view.work.seen === 1 : false);
   const hasMultipleVersions = $derived(view != null && view.versionCount >= 2);
   const canBackfillReleaseDate = $derived(
@@ -233,6 +270,8 @@
   $effect(() => {
     const id = workId;
     anisearchSeq += 1;
+    speakerSearchSeq += 1;
+    mergedNamesSeq += 1;
     loadError = null;
     actionError = null;
     statusMessage = null;
@@ -246,6 +285,20 @@
     renamingRowKey = null;
     renameValue = '';
     renameError = null;
+    renameMergeTarget = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+    editingNoteRowKey = null;
+    noteInput = '';
+    noteError = null;
+    correctingRowKey = null;
+    speakerQuery = '';
+    speakerHits = [];
+    speakerSearching = false;
+    speakerSearchError = null;
+    speakerEditError = null;
+    speakerHighlightIndex = -1;
     confirmDeleteWork = false;
     confirmRemoveMappingId = null;
     newUrl = '';
@@ -290,6 +343,45 @@
 
     return () => {
       cancelled = true;
+    };
+  });
+
+  // Sprecher-Vorschläge bei Korrektur (150 ms Debounce)
+  $effect(() => {
+    const row = correctingRow;
+    const trimmed = speakerQuery.trim();
+    const seq = ++speakerSearchSeq;
+
+    if (!row || trimmed === '') {
+      speakerHits = [];
+      speakerSearchError = null;
+      speakerSearching = false;
+      speakerHighlightIndex = -1;
+      return;
+    }
+
+    const currentSpeakerId = row.speakerId;
+    speakerSearching = true;
+    speakerSearchError = null;
+    const timer = setTimeout(async () => {
+      try {
+        const { db } = await getServices();
+        const found = await searchAll(db, trimmed, 20, ['speaker']);
+        if (seq !== speakerSearchSeq) return;
+        speakerHits = found.filter((h) => h.kind === 'speaker' && h.id !== currentSpeakerId);
+        speakerHighlightIndex = -1;
+      } catch (e) {
+        if (seq !== speakerSearchSeq) return;
+        speakerSearchError = errorMessage(e);
+        speakerHits = [];
+        speakerHighlightIndex = -1;
+      } finally {
+        if (seq === speakerSearchSeq) speakerSearching = false;
+      }
+    }, 150);
+
+    return () => {
+      clearTimeout(timer);
     };
   });
 
@@ -835,6 +927,12 @@
     }
   }
 
+  /** Details ohne Fassungs-Label, falls die Fassungsspalte dieses bereits zeigt. */
+  function rowDetails(row: CastRow): string[] {
+    if (!hasMultipleVersions || row.versionLabels.length === 0) return row.details;
+    return row.details.filter((d) => !row.versionLabels.includes(d));
+  }
+
   async function onHideRow(row: CastRow) {
     if (workId == null || busyRowKey != null) return;
     const id = workId;
@@ -846,8 +944,13 @@
         await setRowHidden(db, row.creditIds, true);
       });
       if (renamingRowKey === row.key) {
-        renamingRowKey = null;
-        renameError = null;
+        resetRenameEditor();
+      }
+      if (editingNoteRowKey === row.key) {
+        resetNoteEditor();
+      }
+      if (correctingRowKey === row.key) {
+        resetSpeakerEditor();
       }
       await reloadWork(id);
     } catch (e) {
@@ -887,8 +990,13 @@
         await deleteManualCredit(db, manualId);
       });
       if (renamingRowKey === row.key) {
-        renamingRowKey = null;
-        renameError = null;
+        resetRenameEditor();
+      }
+      if (editingNoteRowKey === row.key) {
+        resetNoteEditor();
+      }
+      if (correctingRowKey === row.key) {
+        resetSpeakerEditor();
       }
       await reloadWork(id);
     } catch (e) {
@@ -898,29 +1006,59 @@
     }
   }
 
-  // ---------- Rolle umbenennen (Inline) ----------
+  // ---------- Rolle umbenennen & Zusammenführungen aufheben (Inline) ----------
 
-  // Zielrolle, mit der die Umbenennung zusammenfallen würde (zweiter Klick bestätigt).
-  let renameMergeTarget = $state<{ id: number; name: string } | null>(null);
-
-  function startRename(row: CastRow) {
-    renamingRowKey = row.key;
-    renameValue = row.characterName;
-    renameError = null;
-    renameMergeTarget = null;
-  }
-
-  function cancelRename() {
-    if (renameSaving) return;
+  function resetRenameEditor() {
+    mergedNamesSeq += 1;
     renamingRowKey = null;
     renameValue = '';
     renameError = null;
     renameMergeTarget = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+  }
+
+  function startRename(row: CastRow) {
+    if (renameSaving || unmergingRuleId != null || busyRowKey != null || workBusy) return;
+    if (correctingRowKey != null && !speakerSaving) {
+      resetSpeakerEditor();
+    }
+    if (editingNoteRowKey != null && !noteSaving) {
+      resetNoteEditor();
+    }
+    const seq = ++mergedNamesSeq;
+    renamingRowKey = row.key;
+    renameValue = row.characterName;
+    renameError = null;
+    renameMergeTarget = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+
+    (async () => {
+      try {
+        const { db } = await getServices();
+        const list = await listMergedNames(db, row.characterId);
+        if (seq === mergedNamesSeq) {
+          mergedNames = list;
+        }
+      } catch (e) {
+        if (seq === mergedNamesSeq) {
+          mergedNamesError = errorMessage(e);
+        }
+      }
+    })();
+  }
+
+  function cancelRename() {
+    if (renameSaving || unmergingRuleId != null) return;
+    resetRenameEditor();
   }
 
   async function onSaveRename(event: SubmitEvent, row: CastRow) {
     event.preventDefault();
-    if (workId == null || renameSaving) return;
+    if (workId == null || renameSaving || unmergingRuleId != null || busyRowKey != null || workBusy) return;
     const id = workId;
     const trimmed = renameValue.trim();
     if (!trimmed) {
@@ -950,14 +1088,222 @@
         const { db } = await getServices();
         await renameCharacter(db, row.characterId, trimmed);
       });
-      renameMergeTarget = null;
-      renamingRowKey = null;
-      renameValue = '';
       await reloadWork(id);
+      resetRenameEditor();
     } catch (e) {
       renameError = errorMessage(e);
     } finally {
       renameSaving = false;
+    }
+  }
+
+  async function onRemoveRenameRule(row: CastRow, item: { ruleId: number; fromName: string }) {
+    if (workId == null || unmergingRuleId != null || renameSaving || busyRowKey != null || workBusy) return;
+    const id = workId;
+    renameError = null;
+    actionError = null;
+    unmergingRuleId = item.ruleId;
+    busyRowKey = row.key;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await removeRenameRule(db, item.ruleId);
+      });
+      await reloadWork(id);
+      resetRenameEditor();
+    } catch (e) {
+      renameError = errorMessage(e);
+    } finally {
+      unmergingRuleId = null;
+      busyRowKey = null;
+    }
+  }
+
+  // ---------- Zeitraum-Notiz (Inline) ----------
+
+  function resetNoteEditor() {
+    editingNoteRowKey = null;
+    noteInput = '';
+    noteError = null;
+  }
+
+  function startEditNote(row: CastRow) {
+    if (noteSaving || busyRowKey != null || workBusy) return;
+    if (editingNoteRowKey === row.key) {
+      cancelNoteEdit();
+      return;
+    }
+    if (renamingRowKey != null && !renameSaving && unmergingRuleId == null) {
+      cancelRename();
+    }
+    if (correctingRowKey != null && !speakerSaving) {
+      resetSpeakerEditor();
+    }
+    editingNoteRowKey = row.key;
+    noteInput = row.note ?? '';
+    noteError = null;
+  }
+
+  function cancelNoteEdit() {
+    if (noteSaving) return;
+    resetNoteEditor();
+  }
+
+  async function saveNote(row: CastRow, rawValue: string | null) {
+    if (workId == null || noteSaving || busyRowKey != null || workBusy) return;
+    const trimmed = rawValue?.trim() ?? '';
+    const nextNote = trimmed === '' ? null : trimmed;
+    if (nextNote === row.note) {
+      cancelNoteEdit();
+      return;
+    }
+
+    const id = workId;
+    noteError = null;
+    actionError = null;
+    noteSaving = true;
+    busyRowKey = row.key;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await setRoleNote(db, id, row.characterId, row.speakerId, nextNote);
+      });
+      await reloadWork(id);
+      resetNoteEditor();
+    } catch (e) {
+      noteError = errorMessage(e);
+    } finally {
+      noteSaving = false;
+      busyRowKey = null;
+    }
+  }
+
+  async function onSaveNote(event: SubmitEvent, row: CastRow) {
+    event.preventDefault();
+    await saveNote(row, noteInput);
+  }
+
+  async function onClearNote(row: CastRow) {
+    await saveNote(row, null);
+  }
+
+  // ---------- Sprecher korrigieren (Inline) ----------
+
+  function focusOnMount(node: HTMLInputElement) {
+    node.focus();
+  }
+
+  function resetSpeakerEditor() {
+    speakerSearchSeq += 1;
+    correctingRowKey = null;
+    speakerQuery = '';
+    speakerHits = [];
+    speakerSearching = false;
+    speakerSearchError = null;
+    speakerEditError = null;
+    speakerHighlightIndex = -1;
+  }
+
+  function startCorrectSpeaker(row: CastRow) {
+    if (speakerSaving || busyRowKey != null || workBusy) return;
+    if (renamingRowKey != null && !renameSaving && unmergingRuleId == null) {
+      cancelRename();
+    }
+    if (editingNoteRowKey != null && !noteSaving) {
+      resetNoteEditor();
+    }
+    speakerSearchSeq += 1;
+    correctingRowKey = row.key;
+    speakerQuery = '';
+    speakerHits = [];
+    speakerSearching = false;
+    speakerSearchError = null;
+    speakerEditError = null;
+    speakerHighlightIndex = -1;
+  }
+
+  function cancelSpeakerEdit() {
+    if (speakerSaving) return;
+    resetSpeakerEditor();
+  }
+
+  function onSpeakerKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelSpeakerEdit();
+    } else if (event.key === 'ArrowDown' && speakerHits.length > 0) {
+      event.preventDefault();
+      speakerHighlightIndex = (speakerHighlightIndex + 1) % speakerHits.length;
+    } else if (event.key === 'ArrowUp' && speakerHits.length > 0) {
+      event.preventDefault();
+      speakerHighlightIndex =
+        speakerHighlightIndex <= 0 ? speakerHits.length - 1 : speakerHighlightIndex - 1;
+    }
+  }
+
+  async function applySpeakerCorrection(
+    row: CastRow,
+    target: { id: number } | { name: string }
+  ) {
+    if (workId == null || busyRowKey != null || speakerSaving || workBusy) return;
+    const id = workId;
+    speakerEditError = null;
+    actionError = null;
+    speakerSaving = true;
+    busyRowKey = row.key;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await setRowSpeaker(db, row.creditIds, target);
+      });
+      await reloadWork(id);
+      resetSpeakerEditor();
+    } catch (e) {
+      speakerEditError = errorMessage(e);
+    } finally {
+      speakerSaving = false;
+      busyRowKey = null;
+    }
+  }
+
+  async function onSubmitSpeakerEdit(event: SubmitEvent, row: CastRow) {
+    event.preventDefault();
+    if (workId == null || busyRowKey != null || speakerSaving || workBusy) return;
+    if (speakerHighlightIndex >= 0 && speakerHighlightIndex < speakerHits.length) {
+      const hit = speakerHits[speakerHighlightIndex];
+      await applySpeakerCorrection(row, { id: hit.id });
+      return;
+    }
+    const trimmed = speakerQuery.trim();
+    if (!trimmed) {
+      speakerEditError = 'Bitte einen Sprechernamen eingeben.';
+      return;
+    }
+    if (normName(trimmed) === normName(row.speakerName)) {
+      cancelSpeakerEdit();
+      return;
+    }
+    await applySpeakerCorrection(row, { name: trimmed });
+  }
+
+  async function onResetSpeaker(row: CastRow) {
+    if (workId == null || busyRowKey != null || speakerSaving || workBusy) return;
+    const id = workId;
+    actionError = null;
+    busyRowKey = row.key;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await setRowSpeaker(db, row.creditIds, null);
+      });
+      if (correctingRowKey === row.key) {
+        resetSpeakerEditor();
+      }
+      await reloadWork(id);
+    } catch (e) {
+      actionError = errorMessage(e);
+    } finally {
+      busyRowKey = null;
     }
   }
 
@@ -1646,6 +1992,7 @@
               busyMappingId != null ||
               anisearchImporting ||
               anisearchUrlAdding}
+            {@const details = rowDetails(row)}
             <tr class:main-role={row.isMain}>
               <td class="col-role">
                 {#if renamingRowKey === row.key}
@@ -1659,12 +2006,21 @@
                       onkeydown={(e) => {
                         if (e.key === 'Escape') cancelRename();
                       }}
-                      disabled={renameSaving}
+                      disabled={renameSaving || unmergingRuleId != null}
                     />
-                    <button type="submit" class="sm primary" disabled={renameSaving}>
+                    <button
+                      type="submit"
+                      class="sm primary"
+                      disabled={renameSaving || unmergingRuleId != null || rowBusy}
+                    >
                       {renameSaving ? '…' : renameMergeTarget ? 'Zusammenführen' : 'Speichern'}
                     </button>
-                    <button type="button" class="sm" onclick={cancelRename} disabled={renameSaving}>
+                    <button
+                      type="button"
+                      class="sm"
+                      onclick={cancelRename}
+                      disabled={renameSaving || unmergingRuleId != null}
+                    >
                       Abbrechen
                     </button>
                   </form>
@@ -1677,6 +2033,63 @@
                   {/if}
                   {#if renameError}
                     <div class="inline-error small" role="alert">{renameError}</div>
+                  {/if}
+                  {#if mergedNamesError}
+                    <div class="inline-error small" role="alert">
+                      Zusammenführungen konnten nicht geladen werden: {mergedNamesError}
+                    </div>
+                  {:else if mergedNames.length > 0}
+                    <div class="merged-section small">
+                      <div class="merged-heading muted">Zusammenführung aufheben:</div>
+                      <ul class="merged-list">
+                        {#each mergedNames as item (item.ruleId)}
+                          <li class="merged-item">
+                            <div class="merged-item-row">
+                              <span class="merged-name">„{item.fromName}“</span>
+                              {#if confirmUnmergeRule?.ruleId !== item.ruleId}
+                                <button
+                                  type="button"
+                                  class="sm"
+                                  onclick={() => {
+                                    confirmUnmergeRule = item;
+                                    renameError = null;
+                                  }}
+                                  disabled={unmergingRuleId != null || renameSaving || rowBusy}
+                                >
+                                  trennen
+                                </button>
+                              {/if}
+                            </div>
+                            {#if confirmUnmergeRule?.ruleId === item.ruleId}
+                              <div class="notice-box merged-confirm" role="alert">
+                                <p>
+                                  „{item.fromName}“ wieder als eigene Rolle trennen? „Kenne ich“ bleibt bei der Rolle
+                                  „{row.characterName}“, die ihren Namen behält. Getrennt werden nur Einträge, die in der Quelle genau „{item.fromName}“ heißen.
+                                </p>
+                                <div class="row">
+                                  <button
+                                    type="button"
+                                    class="sm danger"
+                                    onclick={() => onRemoveRenameRule(row, item)}
+                                    disabled={unmergingRuleId != null || renameSaving || rowBusy}
+                                  >
+                                    {unmergingRuleId === item.ruleId ? 'Trenne …' : 'Wirklich trennen'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="sm"
+                                    onclick={() => (confirmUnmergeRule = null)}
+                                    disabled={unmergingRuleId != null}
+                                  >
+                                    Abbrechen
+                                  </button>
+                                </div>
+                              </div>
+                            {/if}
+                          </li>
+                        {/each}
+                      </ul>
+                    </div>
                   {/if}
                 {:else}
                   <div class="role-cell">
@@ -1701,31 +2114,199 @@
                       title="Rolle umbenennen"
                       aria-label={`Rolle „${row.characterName}“ umbenennen`}
                       onclick={() => startRename(row)}
-                      disabled={rowBusy || renameSaving}
+                      disabled={rowBusy || renameSaving || unmergingRuleId != null}
                     >
                       <Icon name="pencil" size={13} />
                     </button>
                   </div>
                 {/if}
               </td>
-              <td>
-                <div class="speaker-cell">
-                  <a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a>
-                  <button
-                    type="button"
-                    class="icon-btn icon-known"
-                    class:is-active={row.known}
-                    aria-pressed={row.known}
-                    title={row.known ? 'Kenne ich – Markierung entfernen' : 'Als „Kenne ich“ markieren'}
-                    aria-label={row.known
-                      ? `${row.speakerName} als ${row.characterName}: Kenne ich – Markierung entfernen`
-                      : `${row.speakerName} als ${row.characterName} als „Kenne ich“ markieren`}
-                    onclick={() => onToggleKnown(row)}
-                    disabled={rowBusy}
-                  >
-                    <Icon name={row.known ? 'star-filled' : 'star'} size={14} />
-                  </button>
-                </div>
+              <td class="col-speaker">
+                {#if correctingRowKey === row.key}
+                  <div class="speaker-edit">
+                    <form class="speaker-edit-form" onsubmit={(e) => onSubmitSpeakerEdit(e, row)}>
+                      <input
+                        type="text"
+                        use:focusOnMount
+                        bind:value={speakerQuery}
+                        aria-label={`Neuer Sprecher für „${row.characterName}“`}
+                        placeholder="Sprecher suchen oder neu …"
+                        autocomplete="off"
+                        oninput={() => {
+                          speakerEditError = null;
+                          speakerHighlightIndex = -1;
+                        }}
+                        onkeydown={onSpeakerKeydown}
+                        disabled={speakerSaving || rowBusy}
+                      />
+                      <button
+                        type="submit"
+                        class="sm primary"
+                        disabled={speakerSaving || rowBusy}
+                      >
+                        {speakerSaving ? '…' : 'Speichern'}
+                      </button>
+                      <button
+                        type="button"
+                        class="sm"
+                        onclick={cancelSpeakerEdit}
+                        disabled={speakerSaving}
+                      >
+                        Abbrechen
+                      </button>
+                    </form>
+                    {#if speakerEditError}
+                      <div class="inline-error small" role="alert">{speakerEditError}</div>
+                    {/if}
+                    {#if speakerSearchError}
+                      <div class="inline-error small" role="alert">{speakerSearchError}</div>
+                    {:else if speakerQuery.trim() !== ''}
+                      {#if speakerSearching && speakerHits.length === 0}
+                        <div class="muted small speaker-hint">Suche Sprecher …</div>
+                      {:else if speakerHits.length > 0}
+                        <ul class="speaker-suggestions" aria-label="Vorhandene Sprecher">
+                          {#each speakerHits as hit, i (hit.id)}
+                            <li>
+                              <button
+                                type="button"
+                                class="speaker-suggestion-btn"
+                                class:is-highlighted={i === speakerHighlightIndex}
+                                onclick={() => applySpeakerCorrection(row, { id: hit.id })}
+                                disabled={speakerSaving || rowBusy}
+                              >
+                                <span class="speaker-suggestion-name">{hit.label}</span>
+                                <span class="muted small">Wählen</span>
+                              </button>
+                            </li>
+                          {/each}
+                        </ul>
+                      {:else if normName(speakerQuery) === normName(row.speakerName)}
+                        <div class="muted small speaker-hint">
+                          Das ist bereits der aktuelle Sprecher.
+                        </div>
+                      {:else}
+                        <div class="muted small speaker-hint">
+                          Kein vorhandener Sprecher – „Speichern“ legt „{speakerQuery.trim()}“ neu an.
+                        </div>
+                      {/if}
+                    {/if}
+                    {#if row.correctedFrom != null}
+                      <div class="corrected-note muted">
+                        <span>korrigiert (Quelle: {row.correctedFrom})</span>
+                        <button
+                          type="button"
+                          class="link-btn"
+                          onclick={() => onResetSpeaker(row)}
+                          disabled={rowBusy || speakerSaving}
+                        >
+                          Zurücksetzen
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                {:else}
+                  <div class="speaker-cell">
+                    <a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a>
+                    <button
+                      type="button"
+                      class="icon-btn icon-known"
+                      class:is-active={row.known}
+                      aria-pressed={row.known}
+                      title={row.known ? 'Kenne ich – Markierung entfernen' : 'Als „Kenne ich“ markieren'}
+                      aria-label={row.known
+                        ? `${row.speakerName} als ${row.characterName}: Kenne ich – Markierung entfernen`
+                        : `${row.speakerName} als ${row.characterName} als „Kenne ich“ markieren`}
+                      onclick={() => onToggleKnown(row)}
+                      disabled={rowBusy}
+                    >
+                      <Icon name={row.known ? 'star-filled' : 'star'} size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn icon-edit-speaker"
+                      title="Sprecher korrigieren"
+                      aria-label={`Sprecher von „${row.characterName}“ korrigieren`}
+                      onclick={() => startCorrectSpeaker(row)}
+                      disabled={rowBusy || speakerSaving}
+                    >
+                      <Icon name="pencil" size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn icon-note"
+                      class:is-active={row.note != null}
+                      aria-expanded={editingNoteRowKey === row.key}
+                      title={row.note != null ? 'Zeitraum-Notiz bearbeiten' : 'Zeitraum notieren'}
+                      aria-label={row.note != null
+                        ? `Zeitraum-Notiz für ${row.speakerName} als ${row.characterName} bearbeiten`
+                        : `Zeitraum für ${row.speakerName} als ${row.characterName} notieren`}
+                      onclick={() => startEditNote(row)}
+                      disabled={rowBusy || noteSaving}
+                    >
+                      <Icon name="note" size={13} />
+                    </button>
+                  </div>
+                  {#if editingNoteRowKey === row.key}
+                    {#if details.length > 0}
+                      <div class="role-details muted">{details.join(' · ')}</div>
+                    {/if}
+                    <form class="note-form" onsubmit={(e) => onSaveNote(e, row)}>
+                      <input
+                        type="text"
+                        use:focusOnMount
+                        bind:value={noteInput}
+                        aria-label={`Zeitraum-Notiz für ${row.speakerName} als ${row.characterName}`}
+                        placeholder="z. B. Staffel 1–4, ab Folge 20"
+                        oninput={() => (noteError = null)}
+                        onkeydown={(e) => {
+                          if (e.key === 'Escape') cancelNoteEdit();
+                        }}
+                        disabled={noteSaving || rowBusy}
+                      />
+                      <button type="submit" class="sm primary" disabled={noteSaving || rowBusy}>
+                        {noteSaving ? '…' : 'Speichern'}
+                      </button>
+                      {#if row.note != null}
+                        <button
+                          type="button"
+                          class="sm"
+                          onclick={() => onClearNote(row)}
+                          disabled={noteSaving || rowBusy}
+                        >
+                          Leeren
+                        </button>
+                      {/if}
+                      <button
+                        type="button"
+                        class="sm"
+                        onclick={cancelNoteEdit}
+                        disabled={noteSaving}
+                      >
+                        Abbrechen
+                      </button>
+                    </form>
+                    {#if noteError}
+                      <div class="inline-error small" role="alert">{noteError}</div>
+                    {/if}
+                  {:else if details.length > 0 || row.note != null}
+                    <div class="role-details muted">
+                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span>{' — '}</span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
+                    </div>
+                  {/if}
+                  {#if row.correctedFrom != null}
+                    <div class="corrected-note muted">
+                      <span>korrigiert (Quelle: {row.correctedFrom})</span>
+                      <button
+                        type="button"
+                        class="link-btn"
+                        onclick={() => onResetSpeaker(row)}
+                        disabled={rowBusy || speakerSaving}
+                      >
+                        Zurücksetzen
+                      </button>
+                    </div>
+                  {/if}
+                {/if}
               </td>
               {#if hasMultipleVersions}
                 <td>
@@ -1799,9 +2380,30 @@
                 busyMappingId != null ||
                 anisearchImporting ||
                 anisearchUrlAdding}
+              {@const details = rowDetails(row)}
               <tr class="hidden-row">
                 <td>{row.characterName}</td>
-                <td><a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a></td>
+                <td>
+                  <a href={`/sprecher/${row.speakerId}`}>{row.speakerName}</a>
+                  {#if details.length > 0 || row.note != null}
+                    <div class="role-details muted">
+                      {#if details.length > 0}<span>{details.join(' · ')}</span>{/if}{#if details.length > 0 && row.note != null}<span>{' — '}</span>{/if}{#if row.note != null}<span>Notiz: {row.note}</span>{/if}
+                    </div>
+                  {/if}
+                  {#if row.correctedFrom != null}
+                    <div class="corrected-note muted">
+                      <span>korrigiert (Quelle: {row.correctedFrom})</span>
+                      <button
+                        type="button"
+                        class="link-btn"
+                        onclick={() => onResetSpeaker(row)}
+                        disabled={rowBusy || speakerSaving}
+                      >
+                        Zurücksetzen
+                      </button>
+                    </div>
+                  {/if}
+                </td>
                 {#if hasMultipleVersions}
                   <td>
                     {#if row.versionLabels.length > 0}
@@ -2116,7 +2718,8 @@
     font-weight: 600;
   }
 
-  .col-role {
+  .col-role,
+  .col-speaker {
     min-width: 180px;
   }
 
@@ -2127,17 +2730,149 @@
     gap: 0.3rem;
   }
 
-  .rename-form {
+  .rename-form,
+  .speaker-edit-form,
+  .note-form {
     display: flex;
     align-items: center;
     gap: 0.3rem;
     flex-wrap: wrap;
+    font-weight: 400;
   }
 
-  .rename-form input[type='text'] {
+  .note-form {
+    margin-top: 0.25rem;
+  }
+
+  .rename-form input[type='text'],
+  .speaker-edit-form input[type='text'],
+  .note-form input[type='text'] {
     flex: 1 1 160px;
     min-width: 120px;
     padding: 0.2rem 0.45rem;
+  }
+
+  .merged-section {
+    margin-top: 0.4rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--border-subtle);
+    font-weight: 400;
+  }
+
+  .merged-heading {
+    margin-bottom: 0.25rem;
+  }
+
+  .merged-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .merged-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .merged-name {
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .merged-confirm {
+    margin-top: 0.25rem;
+    padding: 0.4rem 0.55rem;
+  }
+
+  .merged-confirm p {
+    margin: 0 0 0.35rem;
+  }
+
+  .speaker-edit {
+    font-weight: 400;
+    min-width: 220px;
+  }
+
+  .speaker-suggestions {
+    list-style: none;
+    margin: 0.3rem 0 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--surface);
+    max-height: 12rem;
+    overflow-y: auto;
+  }
+
+  .speaker-suggestions li + li {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  button.speaker-suggestion-btn {
+    width: 100%;
+    justify-content: space-between;
+    padding: 0.25rem 0.5rem;
+    border: none;
+    border-radius: 0;
+    background: var(--surface);
+    font-weight: 400;
+    text-align: left;
+    white-space: normal;
+  }
+
+  button.speaker-suggestion-btn:hover:not(:disabled),
+  button.speaker-suggestion-btn.is-highlighted:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+
+  .speaker-suggestion-name {
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .speaker-hint {
+    margin-top: 0.25rem;
+  }
+
+  .role-details {
+    margin-top: 0.15rem;
+    font-size: 0.78rem;
+    font-weight: 400;
+    line-height: 1.3;
+  }
+
+  .corrected-note {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    margin-top: 0.15rem;
+    font-size: 0.78rem;
+    font-weight: 400;
+    line-height: 1.3;
+  }
+
+  button.link-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--accent);
+    font-weight: 400;
+    font-size: inherit;
+    line-height: inherit;
+  }
+
+  button.link-btn:hover:not(:disabled) {
+    background: transparent;
+    color: var(--accent-hover);
+    text-decoration: underline;
   }
 
   button.icon-btn {
@@ -2206,13 +2941,26 @@
     opacity: 1;
   }
 
-  button.icon-rename {
+  button.icon-rename,
+  button.icon-edit-speaker,
+  button.icon-note {
     opacity: 0.6;
   }
 
-  button.icon-rename:hover:not(:disabled) {
+  button.icon-note.is-active {
+    color: var(--accent);
+    opacity: 1;
+  }
+
+  button.icon-rename:hover:not(:disabled),
+  button.icon-edit-speaker:hover:not(:disabled),
+  button.icon-note:hover:not(:disabled) {
     color: var(--text);
     opacity: 1;
+  }
+
+  button.icon-note.is-active:hover:not(:disabled) {
+    color: var(--accent);
   }
 
   button.icon-hide {

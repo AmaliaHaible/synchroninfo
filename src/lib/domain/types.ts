@@ -11,6 +11,9 @@ export interface WorkRef {
   type: WorkKind;
 }
 
+/** Werk einer Rolle eines Sprechers: automatische Details (Staffel, „2. Stimme“ …) und Zeitraum-Notiz des Nutzers. */
+export type RoleWork = WorkRef & { details: string[]; note: string | null };
+
 /** Eine Rolle eines Sprechers mit den zugehörigen Werken (innerhalb einer Kollektion einmal). */
 export interface RoleEntry {
   characterId: number;
@@ -18,7 +21,7 @@ export interface RoleEntry {
   collectionId: number | null;
   collectionName: string | null;
   isMain: boolean;
-  works: WorkRef[];
+  works: RoleWork[];
   versionLabels: string[];
 }
 
@@ -99,6 +102,12 @@ export interface CastRow {
   known: boolean;
   creditIds: number[];
   manualCreditId: number | null;
+  /** Roher Quellname des Sprechers, wenn ein Credit der Zeile einen Sprecher-Override hat, sonst null. */
+  correctedFrom: string | null;
+  /** Automatische Details aus den Credits der Zeile (Staffel, „2. Stimme“, Fassung …). */
+  details: string[];
+  /** Zeitraum-Notiz des Nutzers zu (Werk, Rolle, Sprecher). */
+  note: string | null;
 }
 
 export interface CollectionView {
@@ -111,7 +120,7 @@ export interface CollectionView {
     name: string;
     /** Mindestens ein sichtbarer Credit der Rolle ist als Hauptrolle markiert. */
     isMain: boolean;
-    speakers: { id: number; name: string; known: boolean; works: WorkRef[] }[];
+    speakers: { id: number; name: string; known: boolean; works: RoleWork[] }[];
   }[];
 }
 

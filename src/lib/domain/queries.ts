@@ -1,12 +1,13 @@
 import type { Db } from '$lib/db/db';
 import type { SourceId, WorkKind } from '$lib/sources/types';
-import { normName } from '$lib/text/normalize';
+import { normName, normTitle } from '$lib/text/normalize';
 import type {
   CastRow,
   CharacterTarget,
   CollectionView,
   DbSummary,
   RoleEntry,
+  RoleWork,
   SearchHit,
   SpeakerView,
   TypeGroups,
@@ -22,6 +23,7 @@ export type {
   CollectionView,
   DbSummary,
   RoleEntry,
+  RoleWork,
   SearchHit,
   SpeakerView,
   TypeGroups,
@@ -64,6 +66,99 @@ export function compareRelease(a: WorkRef, b: WorkRef): number {
   return a.title.localeCompare(b.title, 'de', { sensitivity: 'base' }) || a.id - b.id;
 }
 
+// ---------- Rollen-Details ----------
+
+/** Werkangaben, von denen die Details abhängen. */
+export interface DetailWork {
+  title: string;
+  type: WorkKind;
+  anisearchMappings: number;
+  synchronkarteiMappings: number;
+}
+
+/** Ein Credit eines Paars (Rolle, Sprecher) in einem Werk; source null = manuell. */
+export interface DetailCredit {
+  source: SourceId | null;
+  mappingId: number | null;
+  mappingTitle: string | null;
+  versionLabel: string | null;
+  rawRole: string;
+}
+
+const isWordChar = (ch: string | undefined) => ch != null && /[\p{L}\p{N}]/u.test(ch);
+
+/**
+ * Rest von `text` hinter dem (per `norm` verglichenen) Präfix `prefix`, nur an einer Wortgrenze;
+ * null, wenn `text` nicht so beginnt. Der kürzeste passende Schnitt gewinnt, damit z. B. „(2011)“ seine Klammer behält.
+ */
+function afterPrefix(text: string, prefix: string, norm: (s: string) => string): string | null {
+  const target = norm(prefix);
+  if (target === '') return null;
+  for (let i = 1; i <= text.length; i++) {
+    if (norm(text.slice(0, i)) !== target) continue;
+    if (isWordChar(text[i - 1]) && isWordChar(text[i])) return null;
+    return text.slice(i);
+  }
+  return null;
+}
+
+/**
+ * Automatische Details zu (Werk, Rolle, Sprecher) aus den Credits des Paars, in dieser Reihenfolge:
+ * aniSearch-Staffeln (nur bei ≥ 2 aniSearch-Zuordnungen: Zuordnungstitel ohne Werktitel; gleicher Titel bei
+ * einer Serie → „Staffel 1“; nach Zuordnung sortiert), Synchronkartei-Fassungen (nur bei ≥ 2 Fassungen),
+ * Zusätze der Synchronkartei-/Spielestimmen-Rohrolle („2. Stimme“, sonst „als <Rohrolle>“; nur wenn die Rolle
+ * im Werk `roleSpeakers` ≥ 2 sichtbare Sprecher hat, also wirklich umbesetzt/geteilt ist). Ohne Dubletten.
+ * `seasonsOnlyIfRecast` beschränkt auch die Staffeln darauf (Werk- und Kollektionsseite; die Sprecher-Seite nennt sie immer).
+ */
+export function creditDetails(
+  work: DetailWork,
+  characterName: string,
+  credits: DetailCredit[],
+  roleSpeakers: number,
+  seasonsOnlyIfRecast = false
+): string[] {
+  const seasons: string[] = [];
+  const versions: string[] = [];
+  const roles: string[] = [];
+  const add = (list: string[], value: string) => {
+    if (value !== '' && !list.includes(value)) list.push(value);
+  };
+
+  // Eine einzige aniSearch-Zuordnung unterscheidet nichts (Rest wäre z. B. nur „(2011)“).
+  // Spricht der Sprecher die Rolle in allen aniSearch-Staffeln des Werks, sagen die Staffeln nichts aus.
+  const aniMappings = new Set(credits.filter((c) => c.source === 'anisearch').map((c) => c.mappingId));
+  const allSeasons = aniMappings.size >= work.anisearchMappings;
+  const showSeasons = work.anisearchMappings >= 2 && !allSeasons && (roleSpeakers >= 2 || !seasonsOnlyIfRecast);
+  const ani = credits
+    .filter((c) => showSeasons && c.source === 'anisearch' && c.mappingTitle != null)
+    .sort((a, b) => (a.mappingId ?? 0) - (b.mappingId ?? 0));
+  for (const c of ani) {
+    const title = c.mappingTitle!.trim();
+    const rest = afterPrefix(title, work.title, normTitle);
+    if (rest == null) {
+      // Titel ohne erkennbaren Werktitel: voll nennen, damit die Staffeln unterscheidbar bleiben.
+      add(seasons, title);
+      continue;
+    }
+    const remainder = rest.replace(/^[\s:\-–—]+/u, '').trim();
+    if (remainder !== '') add(seasons, remainder);
+    else if (work.type === 'serie') add(seasons, 'Staffel 1');
+  }
+
+  for (const c of credits) {
+    if (c.source === 'synchronkartei' && c.versionLabel != null && work.synchronkarteiMappings >= 2)
+      add(versions, c.versionLabel);
+    if (roleSpeakers < 2 || (c.source !== 'synchronkartei' && c.source !== 'spielestimmen')) continue;
+    const raw = c.rawRole.trim();
+    if (normName(raw) === normName(characterName)) continue;
+    const rest = afterPrefix(raw, characterName, normName);
+    if (rest == null) add(roles, `als ${raw}`);
+    else add(roles, rest.replace(/^[\s()[\]{}<>,;:/|\-–—]+|[\s()[\]{}<>,;:/|\-–—]+$/gu, ''));
+  }
+
+  return [...seasons, ...versions, ...roles];
+}
+
 // ---------- Sprecher-Seite ----------
 
 interface SpeakerCredit {
@@ -83,6 +178,51 @@ interface SpeakerCredit {
   my_source: SourceId | null;
   version_label: string | null;
   is_main: number;
+  raw_role: string;
+  mapping_title: string | null;
+  ani_count: number;
+  sk_count: number;
+  role_speakers: number;
+}
+
+/** Anzahl der sichtbaren Sprecher der Rolle des Credits `c` in dessen Werk (für creditDetails). */
+const ROLE_SPEAKERS = `(SELECT COUNT(DISTINCT y.speaker_id) FROM credit y
+         WHERE y.work_id = c.work_id AND y.character_id = c.character_id AND y.hidden = 0) AS role_speakers`;
+
+/** Anzahl der aniSearch- bzw. Synchronkartei-Zuordnungen des Werks (für creditDetails). */
+const MAPPING_COUNTS = `(SELECT COUNT(*) FROM source_mapping x WHERE x.work_id = w.id AND x.source = 'anisearch') AS ani_count,
+       (SELECT COUNT(*) FROM source_mapping x WHERE x.work_id = w.id AND x.source = 'synchronkartei') AS sk_count`;
+
+function detailWork(r: { title: string; type: WorkKind; ani_count: number; sk_count: number }): DetailWork {
+  return {
+    title: r.title,
+    type: r.type,
+    anisearchMappings: Number(r.ani_count),
+    synchronkarteiMappings: Number(r.sk_count)
+  };
+}
+
+function detailCredit(r: {
+  mapping_id: number | null;
+  source: SourceId | null;
+  mapping_title: string | null;
+  version_label: string | null;
+  raw_role: string;
+}): DetailCredit {
+  return {
+    source: r.mapping_id == null ? null : r.source,
+    mappingId: r.mapping_id,
+    mappingTitle: r.mapping_title,
+    versionLabel: r.version_label,
+    rawRole: r.raw_role
+  };
+}
+
+/** Notizen als Map `${work_id}:${character_id}:${speaker_id}` → Text. */
+function noteMap(
+  rows: { work_id: number; character_id: number; speaker_id: number; note: string }[]
+): Map<string, string> {
+  return new Map(rows.map((n) => [`${n.work_id}:${n.character_id}:${n.speaker_id}`, n.note]));
 }
 
 /**
@@ -99,9 +239,18 @@ function creditSeen(c: SpeakerCredit): boolean {
   );
 }
 
-/** Ein Eintrag je Rolle; Werke dedupliziert, jüngstes zuerst. Fassungen nur aus Credits, die labelFrom erfüllen. */
-function buildEntries(credits: SpeakerCredit[], labelFrom: (c: SpeakerCredit) => boolean = () => true): RoleEntry[] {
+/**
+ * Ein Eintrag je Rolle; Werke dedupliziert, jüngstes zuerst, mit Details und Notiz des Sprechers.
+ * Fassungen (auch in den Details) nur aus Credits, die labelFrom erfüllen.
+ */
+function buildEntries(
+  credits: SpeakerCredit[],
+  speakerId: number,
+  notes: Map<string, string>,
+  labelFrom: (c: SpeakerCredit) => boolean = () => true
+): RoleEntry[] {
   const entries = new Map<number, RoleEntry>();
+  const pairCredits = new Map<string, SpeakerCredit[]>();
   for (const c of credits) {
     let e = entries.get(c.character_id);
     if (!e) {
@@ -118,13 +267,34 @@ function buildEntries(credits: SpeakerCredit[], labelFrom: (c: SpeakerCredit) =>
     }
     if (c.is_main === 1) e.isMain = true;
     if (!e.works.some((w) => w.id === c.work_id)) {
-      e.works.push({ id: c.work_id, title: c.title, year: c.year, releaseDate: c.release_date, type: c.type });
+      e.works.push({
+        id: c.work_id,
+        title: c.title,
+        year: c.year,
+        releaseDate: c.release_date,
+        type: c.type,
+        details: [],
+        note: notes.get(`${c.work_id}:${c.character_id}:${speakerId}`) ?? null
+      });
     }
     if (c.version_label != null && labelFrom(c) && !e.versionLabels.includes(c.version_label)) {
       e.versionLabels.push(c.version_label);
     }
+    const pair = `${c.character_id}:${c.work_id}`;
+    pairCredits.set(pair, [...(pairCredits.get(pair) ?? []), c]);
   }
-  for (const e of entries.values()) e.works.sort(byYearDesc);
+  for (const e of entries.values()) {
+    for (const w of e.works) {
+      const list = pairCredits.get(`${e.characterId}:${w.id}`)!;
+      w.details = creditDetails(
+        detailWork(list[0]),
+        e.characterName,
+        list.map((c) => detailCredit({ ...c, version_label: labelFrom(c) ? c.version_label : null })),
+        Number(list[0].role_speakers)
+      );
+    }
+    e.works.sort(byYearDesc);
+  }
   return [...entries.values()];
 }
 
@@ -144,11 +314,16 @@ function sortEntries(entries: RoleEntry[]): RoleEntry[] {
   });
 }
 
-function groupByType(credits: SpeakerCredit[], labelFrom?: (c: SpeakerCredit) => boolean): TypeGroups {
+function groupByType(
+  credits: SpeakerCredit[],
+  speakerId: number,
+  notes: Map<string, string>,
+  labelFrom?: (c: SpeakerCredit) => boolean
+): TypeGroups {
   const groups: TypeGroups = { film: [], serie: [], spiel: [] };
   for (const type of ['film', 'serie', 'spiel'] as const) {
     const ofType = credits.filter((c) => c.type === type);
-    groups[type] = sortEntries(buildEntries(ofType, labelFrom));
+    groups[type] = sortEntries(buildEntries(ofType, speakerId, notes, labelFrom));
   }
   return groups;
 }
@@ -166,7 +341,8 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
   const credits = await db.select<SpeakerCredit>(
     `SELECT c.character_id, ch.name AS character_name, ch.scope, col.name AS collection_name,
        c.work_id, w.title, w.year, w.release_date, w.type, w.seen, w.my_version_mapping_id,
-       c.mapping_id, m.source, mm.source AS my_source, m.version_label, c.is_main
+       c.mapping_id, m.source, mm.source AS my_source, m.version_label, c.is_main,
+       c.raw_role, m.title AS mapping_title, ${MAPPING_COUNTS}, ${ROLE_SPEAKERS}
      FROM credit c
      JOIN character ch ON ch.id = c.character_id
      JOIN work w ON w.id = c.work_id
@@ -184,8 +360,18 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
      WHERE k.speaker_id = ?`,
     [speakerId]
   );
+  const notes = noteMap(
+    await db.select<{ work_id: number; character_id: number; speaker_id: number; note: string }>(
+      'SELECT work_id, character_id, speaker_id, note FROM role_note WHERE speaker_id = ?',
+      [speakerId]
+    )
+  );
   const knownIds = new Set(knownRows.map((k) => k.id));
-  const known = buildEntries(credits.filter((c) => knownIds.has(c.character_id)));
+  const known = buildEntries(
+    credits.filter((c) => knownIds.has(c.character_id)),
+    speakerId,
+    notes
+  );
   // „Kenne ich“ auch ohne (sichtbare) Credits anzeigen.
   for (const k of knownRows) {
     if (known.some((e) => e.characterId === k.id)) continue;
@@ -211,8 +397,12 @@ export async function getSpeakerView(db: Db, speakerId: number): Promise<Speaker
     refs,
     known: sortEntries(known),
     // Unter „Gesehen“ nur die Fassungen nennen, die tatsächlich als gesehen zählen.
-    seen: groupByType(rest.filter(isSeen), creditSeen),
-    other: groupByType(rest.filter((c) => !isSeen(c)))
+    seen: groupByType(rest.filter(isSeen), speakerId, notes, creditSeen),
+    other: groupByType(
+      rest.filter((c) => !isSeen(c)),
+      speakerId,
+      notes
+    )
   };
 }
 
@@ -263,9 +453,13 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
     source: SourceId | null;
     version_label: string | null;
     known: number;
+    raw_role: string;
+    raw_speaker: string;
+    mapping_title: string | null;
   }>(
     `SELECT c.id, c.character_id, ch.name AS character_name, c.speaker_id, s.name AS speaker_name,
-       c.is_main, c.hidden, c.mapping_id, m.source, m.version_label,
+       c.is_main, c.hidden, c.mapping_id, m.source, m.version_label, c.raw_role, c.raw_speaker,
+       m.title AS mapping_title,
        EXISTS (SELECT 1 FROM known_role k WHERE k.character_id = c.character_id AND k.speaker_id = c.speaker_id) AS known
      FROM credit c
      JOIN character ch ON ch.id = c.character_id
@@ -275,6 +469,31 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
      ORDER BY c.is_main DESC, c.position, c.id`,
     [workId]
   );
+
+  // Credits, deren Sprecher per Override korrigiert wurde (Schlüssel wie in credit_override).
+  const speakerOverrides = await db.select<{ source: string; role_norm: string; speaker_norm: string }>(
+    'SELECT source, role_norm, speaker_norm FROM credit_override WHERE work_id = ? AND speaker_id IS NOT NULL',
+    [workId]
+  );
+  const overridden = new Set(speakerOverrides.map((o) => JSON.stringify([o.source, o.role_norm, o.speaker_norm])));
+  const correctedFrom = new Map<number, string>();
+  for (const c of credits) {
+    if (c.source != null && overridden.has(JSON.stringify([c.source, normName(c.raw_role), normName(c.raw_speaker)])))
+      correctedFrom.set(c.id, c.raw_speaker);
+  }
+
+  const notes = noteMap(
+    await db.select<{ work_id: number; character_id: number; speaker_id: number; note: string }>(
+      'SELECT work_id, character_id, speaker_id, note FROM role_note WHERE work_id = ?',
+      [workId]
+    )
+  );
+  const forDetails: DetailWork = {
+    title: work.title,
+    type: work.type,
+    anisearchMappings: mappings.filter((m) => m.source === 'anisearch').length,
+    synchronkarteiMappings: mappings.filter((m) => m.source === 'synchronkartei').length
+  };
 
   return {
     work,
@@ -301,7 +520,7 @@ export async function getWorkView(db: Db, workId: number): Promise<WorkView | nu
       versionLabel: c.version_label,
       known: Number(c.known) === 1
     })),
-    rows: castRows(credits),
+    rows: castRows(credits, correctedFrom, forDetails, (row) => notes.get(`${workId}:${row}`) ?? null),
     versionCount: mappings.filter((m) => m.source === 'synchronkartei').length
   };
 }
@@ -326,9 +545,15 @@ function castRows(
     source: SourceId | null;
     version_label: string | null;
     known: number;
-  }[]
+    raw_role: string;
+    mapping_title: string | null;
+  }[],
+  correctedFrom: Map<number, string>,
+  work: DetailWork,
+  noteOf: (characterAndSpeaker: string) => string | null
 ): CastRow[] {
   const rows = new Map<string, CastRow>();
+  const rowCredits = new Map<string, DetailCredit[]>();
   for (const c of credits) {
     const hidden = c.hidden === 1;
     const key = `${c.character_id}:${c.speaker_id}:${hidden ? 1 : 0}`;
@@ -346,10 +571,16 @@ function castRows(
         hidden,
         known: Number(c.known) === 1,
         creditIds: [],
-        manualCreditId: null
+        manualCreditId: null,
+        correctedFrom: null,
+        details: [],
+        // Die Notiz gehört zur sichtbaren Zeile; eine ausgeblendete trägt sie nur, wenn es keine sichtbare gibt.
+        note: null
       };
       rows.set(key, row);
+      rowCredits.set(key, []);
     }
+    rowCredits.get(key)!.push(detailCredit(c));
     const source = c.mapping_id == null ? 'manual' : c.source;
     if (source != null && !row.sources.includes(source)) row.sources.push(source);
     if (c.version_label != null && !row.versionLabels.includes(c.version_label))
@@ -357,9 +588,27 @@ function castRows(
     if (c.is_main === 1) row.isMain = true;
     if (c.mapping_id == null && row.manualCreditId == null) row.manualCreditId = c.id;
     row.creditIds.push(c.id);
+    if (row.correctedFrom == null) row.correctedFrom = correctedFrom.get(c.id) ?? null;
+  }
+  // Sichtbare Sprecher je Rolle: Rollen-Zusätze nur bei echter Umbesetzung (≥ 2 Sprecher).
+  const roleSpeakers = new Map<number, Set<number>>();
+  for (const c of credits) {
+    if (c.hidden === 1) continue;
+    const set = roleSpeakers.get(c.character_id) ?? new Set<number>();
+    set.add(c.speaker_id);
+    roleSpeakers.set(c.character_id, set);
   }
   for (const row of rows.values()) {
     row.sources.sort((a, b) => ROW_SOURCE_ORDER.indexOf(a) - ROW_SOURCE_ORDER.indexOf(b));
+    row.details = creditDetails(
+      work,
+      row.characterName,
+      rowCredits.get(row.key)!,
+      roleSpeakers.get(row.characterId)?.size ?? 0,
+      true
+    );
+    const pair = `${row.characterId}:${row.speakerId}`;
+    if (!row.hidden || !rows.has(`${pair}:0`)) row.note = noteOf(pair);
   }
   return [...rows.values()];
 }
@@ -411,12 +660,62 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
      ORDER BY s.norm_name, s.id`,
     [scope]
   );
-  const speakerWorks = await db.select<WorkRef & { character_id: number; speaker_id: number }>(
-    `SELECT DISTINCT c.character_id, c.speaker_id, w.id, w.title, w.year, w.release_date AS releaseDate, w.type
+  const speakerCredits = await db.select<{
+    character_id: number;
+    speaker_id: number;
+    work_id: number;
+    title: string;
+    year: number | null;
+    release_date: string | null;
+    type: WorkKind;
+    mapping_id: number | null;
+    source: SourceId | null;
+    mapping_title: string | null;
+    version_label: string | null;
+    raw_role: string;
+    ani_count: number;
+    sk_count: number;
+    role_speakers: number;
+  }>(
+    `SELECT c.character_id, c.speaker_id, c.work_id, w.title, w.year, w.release_date, w.type,
+       c.mapping_id, m.source, m.title AS mapping_title, m.version_label, c.raw_role, ${MAPPING_COUNTS},
+       ${ROLE_SPEAKERS}
      FROM credit c JOIN work w ON w.id = c.work_id JOIN character ch ON ch.id = c.character_id
-     WHERE ch.scope = ? AND c.hidden = 0`,
+     LEFT JOIN source_mapping m ON m.id = c.mapping_id
+     WHERE ch.scope = ? AND c.hidden = 0
+     ORDER BY c.id`,
     [scope]
   );
+  const notes = noteMap(
+    await db.select<{ work_id: number; character_id: number; speaker_id: number; note: string }>(
+      `SELECT n.work_id, n.character_id, n.speaker_id, n.note
+       FROM role_note n JOIN character ch ON ch.id = n.character_id WHERE ch.scope = ?`,
+      [scope]
+    )
+  );
+  // Werke je (Rolle, Sprecher), jeweils mit den Credits des Paars für die Details.
+  const pairWorks = new Map<string, Map<number, typeof speakerCredits>>();
+  for (const c of speakerCredits) {
+    const pair = `${c.character_id}:${c.speaker_id}`;
+    let byWork = pairWorks.get(pair);
+    if (!byWork) pairWorks.set(pair, (byWork = new Map()));
+    byWork.set(c.work_id, [...(byWork.get(c.work_id) ?? []), c]);
+  }
+  const worksOf = (characterId: number, characterName: string, speakerId: number): RoleWork[] =>
+    [...(pairWorks.get(`${characterId}:${speakerId}`)?.values() ?? [])]
+      .map((list) => {
+        const w = list[0];
+        return {
+          id: w.work_id,
+          title: w.title,
+          year: w.year,
+          releaseDate: w.release_date,
+          type: w.type,
+          details: creditDetails(detailWork(w), characterName, list.map(detailCredit), Number(w.role_speakers), true),
+          note: notes.get(`${w.work_id}:${characterId}:${speakerId}`) ?? null
+        };
+      })
+      .sort(compareRelease);
 
   return {
     id: collections[0].id,
@@ -442,10 +741,7 @@ export async function getCollectionView(db: Db, collectionId: number): Promise<C
           id: s.id,
           name: s.name,
           known: Number(s.known) === 1,
-          works: speakerWorks
-            .filter((w) => w.character_id === ch.id && w.speaker_id === s.id)
-            .map((w) => ({ id: w.id, title: w.title, year: w.year, releaseDate: w.releaseDate, type: w.type }))
-            .sort(compareRelease)
+          works: worksOf(ch.id, ch.name, s.id)
         }))
         .sort((a, b) => {
           // Sprecher nach ihrem frühesten Werk, dann Name.
@@ -612,4 +908,37 @@ export async function findRenameTarget(
     [characterId, norm, characterId]
   );
   return rows[0] ?? null;
+}
+
+/**
+ * Umbenennungsregeln, die auf den Namen der Rolle zeigen (die Spur früherer Zusammenführungen), ohne die
+ * reine Schreibweisen-Regel der Rolle selbst. fromName: Rohname eines Credits mit dieser Norm, sonst from_norm.
+ */
+export async function listMergedNames(db: Db, characterId: number): Promise<{ ruleId: number; fromName: string }[]> {
+  const chars = await db.select<{ scope: string; norm_name: string }>(
+    'SELECT scope, norm_name FROM character WHERE id = ?',
+    [characterId]
+  );
+  if (chars.length === 0) return [];
+  const { scope, norm_name: own } = chars[0];
+  const rules = await db.select<{ id: number; from_norm: string; to_name: string }>(
+    'SELECT id, from_norm, to_name FROM rename_rule WHERE scope = ? ORDER BY id',
+    [scope]
+  );
+  const mine = rules.filter((r) => r.from_norm !== own && normName(r.to_name) === own);
+  if (mine.length === 0) return [];
+
+  // Rohnamen der Credits im Scope (Rolle der Kollektion bzw. des Werks) zur Anzeige.
+  const raws = await db.select<{ raw_role: string }>(
+    `SELECT DISTINCT c.raw_role FROM credit c JOIN work w ON w.id = c.work_id
+     WHERE ? = CASE WHEN w.collection_id IS NOT NULL THEN 'c:' || w.collection_id ELSE 'w:' || w.id END
+     ORDER BY c.raw_role`,
+    [scope]
+  );
+  const display = new Map<string, string>();
+  for (const r of raws) {
+    const n = normName(r.raw_role);
+    if (!display.has(n)) display.set(n, r.raw_role);
+  }
+  return mine.map((r) => ({ ruleId: r.id, fromName: display.get(r.from_norm) ?? r.from_norm }));
 }

@@ -5,7 +5,7 @@ import type { SourceAdapter, SourceId, WorkKind } from '$lib/sources/types';
 import { parseSourceUrl, sourceLabel, workKindLabel } from '$lib/sources/urls';
 import { normName, searchText } from '$lib/text/normalize';
 import { applyOverride, cleanupOrphans, overrideKey } from './importer';
-import { reassignScope, resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
+import { moveRoleNote, reassignScope, resolveCharacter, resolveSpeaker, scopeOf } from './resolve';
 import type { Scope } from './types';
 
 export interface NewWork {
@@ -60,10 +60,11 @@ export async function createWork(db: Db, w: NewWork): Promise<number> {
   return r.lastInsertId;
 }
 
-/** Löscht ein Werk samt Zuordnungen, Credits, Overrides und den Daten seines w:-Scopes. */
+/** Löscht ein Werk samt Zuordnungen, Credits, Overrides, Notizen und den Daten seines w:-Scopes. */
 export async function deleteWork(db: Db, workId: number): Promise<void> {
   const scope = `w:${workId}`;
   await db.execute('DELETE FROM credit_override WHERE work_id = ?', [workId]);
+  await db.execute('DELETE FROM role_note WHERE work_id = ?', [workId]);
   await db.execute('DELETE FROM credit WHERE work_id = ?', [workId]);
   await db.execute('DELETE FROM source_mapping WHERE work_id = ?', [workId]);
   await db.execute('DELETE FROM work WHERE id = ?', [workId]);
@@ -320,6 +321,18 @@ export async function renameCharacter(db: Db, characterId: number, newName: stri
       'INSERT OR IGNORE INTO known_role (character_id, speaker_id) SELECT ?, speaker_id FROM known_role WHERE character_id = ?',
       [targetId, characterId]
     );
+    const notes = await db.select<{ work_id: number; speaker_id: number }>(
+      'SELECT work_id, speaker_id FROM role_note WHERE character_id = ?',
+      [characterId]
+    );
+    for (const n of notes) {
+      await moveRoleNote(
+        db,
+        n.work_id,
+        { characterId, speakerId: n.speaker_id },
+        { characterId: targetId, speakerId: n.speaker_id }
+      );
+    }
     await db.execute(
       'UPDATE character SET image_url = (SELECT image_url FROM character WHERE id = ?) WHERE id = ? AND image_url IS NULL',
       [characterId, targetId]
@@ -332,6 +345,18 @@ export async function renameCharacter(db: Db, characterId: number, newName: stri
   for (const r of raws) await upsertRule(db, scope, normName(r.raw_role), newName);
   await repointRules(db, scope, oldNorm, newName);
   await reassignScope(db, scope);
+}
+
+/**
+ * Hebt eine Zusammenführung auf: löscht die Umbenennungsregel und ordnet die Credits des Scopes neu zu.
+ * Credits mit dem Quellnamen der Regel bekommen wieder eine eigene Rolle (benannt nach dem Rohwert);
+ * „kenne ich“ und Notizen bleiben bei der Rolle, die den Namen behält (Notizen folgen ihrem Sprecher).
+ */
+export async function removeRenameRule(db: Db, ruleId: number): Promise<void> {
+  const rows = await db.select<{ scope: Scope }>('SELECT scope FROM rename_rule WHERE id = ?', [ruleId]);
+  if (rows.length === 0) throw new Error(`Umbenennungsregel ${ruleId} nicht gefunden`);
+  await db.execute('DELETE FROM rename_rule WHERE id = ?', [ruleId]);
+  await reassignScope(db, rows[0].scope);
 }
 
 async function upsertRule(db: Db, scope: Scope, fromNorm: string, toName: string): Promise<void> {
@@ -353,6 +378,30 @@ async function repointRules(db: Db, scope: Scope, oldNorm: string, newName: stri
       await db.execute('UPDATE rename_rule SET to_name = ? WHERE id = ?', [newName, rule.id]);
     }
   }
+}
+
+/** Zeitraum-Notiz zu (Werk, Rolle, Sprecher) setzen; getrimmt, leer oder null löscht sie. */
+export async function setRoleNote(
+  db: Db,
+  workId: number,
+  characterId: number,
+  speakerId: number,
+  note: string | null
+): Promise<void> {
+  const text = note?.trim() ?? '';
+  if (text === '') {
+    await db.execute('DELETE FROM role_note WHERE work_id = ? AND character_id = ? AND speaker_id = ?', [
+      workId,
+      characterId,
+      speakerId
+    ]);
+    return;
+  }
+  await db.execute(
+    `INSERT INTO role_note (work_id, character_id, speaker_id, note) VALUES (?, ?, ?, ?)
+     ON CONFLICT (work_id, character_id, speaker_id) DO UPDATE SET note = excluded.note`,
+    [workId, characterId, speakerId, text]
+  );
 }
 
 export async function setKnown(db: Db, characterId: number, speakerId: number, known: boolean): Promise<void> {
@@ -498,13 +547,35 @@ export async function setRowMain(db: Db, creditIds: number[], isMain: boolean | 
 }
 
 /**
+ * Korrigiert den Sprecher einer Besetzungszeile: {id} = vorhandener Sprecher, {name} = Sprecher per Name
+ * finden oder anlegen (leer → Fehler vor jedem Schreiben); null stellt den Sprecher der Quelle wieder her.
+ */
+export async function setRowSpeaker(
+  db: Db,
+  creditIds: number[],
+  speaker: { id: number } | { name: string } | null
+): Promise<void> {
+  let speakerId: number | null = null;
+  if (speaker != null && 'id' in speaker) {
+    const found = await db.select<{ id: number }>('SELECT id FROM speaker WHERE id = ?', [speaker.id]);
+    if (found.length === 0) throw new Error(`Sprecher ${speaker.id} nicht gefunden`);
+    speakerId = speaker.id;
+  } else if (speaker != null) {
+    const name = speaker.name.trim();
+    if (name === '') throw new Error('Sprechername darf nicht leer sein');
+    speakerId = await resolveSpeaker(db, name, null, 'manual');
+  }
+  await setRowOverride(db, creditIds, { speakerId });
+}
+
+/**
  * Wendet einen Override auf jeden Credit einer Zeile an – je Rohtupel (Werk, Quelle, Rolle, Sprecher) genau
  * einmal, da setCreditOverride ohnehin alle Credits dieses Tupels erfasst. Manuelle Credits einzeln.
  */
 async function setRowOverride(
   db: Db,
   creditIds: number[],
-  o: { hidden?: boolean | null; isMain?: boolean | null }
+  o: { hidden?: boolean | null; isMain?: boolean | null; speakerId?: number | null }
 ): Promise<void> {
   const seen = new Set<string>();
   for (const id of creditIds) {
@@ -532,7 +603,10 @@ async function setRowOverride(
 
 // ---------- Sprecher ----------
 
-/** Führt mergeId in keepId zusammen: Refs, Credits, „kenne ich“ und Overrides wandern, dann wird mergeId gelöscht. */
+/**
+ * Führt mergeId in keepId zusammen: Refs, Credits, „kenne ich“, Notizen und Overrides wandern, dann wird mergeId
+ * gelöscht. Hat keepId schon eine Notiz zu derselben Rolle im selben Werk, wird die andere angefügt.
+ */
 export async function mergeSpeakers(db: Db, keepId: number, mergeId: number): Promise<void> {
   if (keepId === mergeId) return;
   await db.execute('UPDATE speaker_ref SET speaker_id = ? WHERE speaker_id = ?', [keepId, mergeId]);
@@ -543,6 +617,18 @@ export async function mergeSpeakers(db: Db, keepId: number, mergeId: number): Pr
     [keepId, mergeId]
   );
   await db.execute('DELETE FROM known_role WHERE speaker_id = ?', [mergeId]);
+  const notes = await db.select<{ work_id: number; character_id: number }>(
+    'SELECT work_id, character_id FROM role_note WHERE speaker_id = ?',
+    [mergeId]
+  );
+  for (const n of notes) {
+    await moveRoleNote(
+      db,
+      n.work_id,
+      { characterId: n.character_id, speakerId: mergeId },
+      { characterId: n.character_id, speakerId: keepId }
+    );
+  }
   await db.execute('DELETE FROM speaker WHERE id = ?', [mergeId]);
 }
 
@@ -573,5 +659,8 @@ export async function splitSpeakerRef(db: Db, speakerRefId: number): Promise<num
     await db.execute('UPDATE credit SET speaker_id = ? WHERE id = ?', [newId, c.id]);
     await applyOverride(db, c.id);
   }
+  // Das getrennte Paar nicht gleich wieder als Sprecher-Dublette vorschlagen (Schlüssel wie in suggestions.ts).
+  const [lo, hi] = ref.speaker_id < newId ? [ref.speaker_id, newId] : [newId, ref.speaker_id];
+  await db.execute('INSERT OR IGNORE INTO dismissed_suggestion (kind, key) VALUES (?, ?)', ['speaker', `${lo}-${hi}`]);
   return newId;
 }

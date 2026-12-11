@@ -8,11 +8,13 @@ import {
   getSpeakerView,
   getWorkView,
   compareRelease,
+  creditDetails,
   findRenameTarget,
   listCollections,
   listWorks,
   searchAll
 } from '$lib/domain/queries';
+import type { DetailCredit, DetailWork } from '$lib/domain/queries';
 import type { RoleEntry, WorkRef } from '$lib/domain/types';
 import type { SourceAdapter, SourceCredit, SourceWorkPage } from '$lib/sources/types';
 import {
@@ -20,9 +22,11 @@ import {
   addMapping,
   createCollection,
   createWork,
+  renameCharacter,
   setCreditOverride,
   setKnown,
   setMyVersion,
+  setRoleNote,
   setSeen,
   setWorkCollection
 } from '$lib/domain/works';
@@ -664,5 +668,243 @@ describe('findRenameTarget', () => {
     expect(await findRenameTarget(db, hershel.id, '  professor LAYTON ')).toEqual({ id: prof.id, name: 'Professor Layton' });
     expect(await findRenameTarget(db, hershel.id, 'Hershel Layton')).toBeNull();
     expect(await findRenameTarget(db, hershel.id, 'Luke')).toBeNull();
+  });
+});
+
+describe('creditDetails', () => {
+  /** Standard: die Rolle hat im Werk zwei sichtbare Sprecher (Umbesetzung). */
+  const details = (...[work, name, credits, roleSpeakers = 2]: [DetailWork, string, DetailCredit[], number?]) =>
+    creditDetails(work, name, credits, roleSpeakers);
+  const aot = { title: 'Attack on Titan', type: 'serie' as const, anisearchMappings: 4, synchronkarteiMappings: 1 };
+  const ani = (mappingId: number, mappingTitle: string | null, rawRole = 'Moblit') => ({
+    source: 'anisearch' as const,
+    mappingId,
+    mappingTitle,
+    versionLabel: null,
+    rawRole
+  });
+  const sk = (rawRole: string, versionLabel: string | null = null, mappingId = 1) => ({
+    source: 'synchronkartei' as const,
+    mappingId,
+    mappingTitle: 'Attack on Titan',
+    versionLabel,
+    rawRole
+  });
+
+  it('omits seasons when the speaker voices the role in every aniSearch season', () => {
+    const two = { ...aot, anisearchMappings: 2 };
+    expect(details(two, 'Eren', [ani(1, 'Attack on Titan', 'Eren'), ani(2, 'Attack on Titan: Staffel 2', 'Eren')], 1)).toEqual([]);
+  });
+
+  it('strips the work title from aniSearch mapping titles, in mapping order, deduplicated', () => {
+    expect(
+      details(aot, 'Moblit', [
+        ani(5, 'Attack on Titan: Staffel 3 (Teil 2)'),
+        ani(3, 'ATTACK ON TITAN - Staffel 2'),
+        ani(3, 'ATTACK ON TITAN - Staffel 2'),
+        ani(4, 'Attack on Titan:Staffel 3')
+      ])
+    ).toEqual(['Staffel 2', 'Staffel 3', 'Staffel 3 (Teil 2)']);
+  });
+
+  it('the plain work title is „Staffel 1“ only for a serie with at least two aniSearch mappings', () => {
+    expect(details(aot, 'Moblit', [ani(2, 'Attack on Titan')])).toEqual(['Staffel 1']);
+    expect(details({ ...aot, anisearchMappings: 1 }, 'Moblit', [ani(2, 'Attack on Titan')])).toEqual([]);
+    expect(details({ ...aot, type: 'film' }, 'Moblit', [ani(2, 'Attack on Titan')])).toEqual([]);
+  });
+
+  it('only strips the title at a word boundary; unrelated titles show in full with several mappings', () => {
+    expect(details(aot, 'Moblit', [ani(2, 'Attack on Titans Junior High')])).toEqual(['Attack on Titans Junior High']);
+    expect(details(aot, 'Moblit', [ani(2, 'Shingeki no Kyojin')])).toEqual(['Shingeki no Kyojin']);
+    expect(details({ ...aot, anisearchMappings: 1 }, 'Moblit', [ani(2, 'Shingeki no Kyojin')])).toEqual([]);
+    expect(details(aot, 'Moblit', [ani(2, null)])).toEqual([]);
+  });
+
+  it('a single aniSearch mapping adds no season detail', () => {
+    const hxh = { title: 'Hunter x Hunter', type: 'serie' as const, anisearchMappings: 1, synchronkarteiMappings: 1 };
+    expect(details(hxh, 'Gon', [ani(2, 'Hunter x Hunter (2011)', 'Gon')])).toEqual([]);
+    expect(details({ ...hxh, anisearchMappings: 2 }, 'Gon', [ani(2, 'Hunter x Hunter (2011)', 'Gon')])).toEqual([
+      '(2011)'
+    ]);
+  });
+
+  it('adds raw-role details only when the role has at least two speakers in the work', () => {
+    expect(details(aot, 'Moblit', [sk('Moblit (2. Stimme)')], 1)).toEqual([]);
+    expect(details(aot, 'Professor Layton', [sk('Hershel Layton')], 1)).toEqual([]);
+    expect(details(aot, 'Professor Layton', [sk('Hershel Layton')], 2)).toEqual(['als Hershel Layton']);
+  });
+
+  it('adds the remainder of a Synchronkartei/Spielestimmen raw role, else „als <raw role>“', () => {
+    expect(details(aot, 'Moblit', [sk('Moblit (2. Stimme)'), sk('Moblit (2. Stimme)')])).toEqual(['2. Stimme']);
+    expect(details(aot, 'Moblit', [sk('Moblit, jung')])).toEqual(['jung']);
+    expect(details(aot, 'Moblit', [sk('moblit'), sk('Moblit -')])).toEqual([]);
+    expect(details(aot, 'Moblit', [sk('Moblitz')])).toEqual(['als Moblitz']);
+    expect(details(aot, 'Moblit', [{ ...sk('Hauptmann Moblit'), source: 'spielestimmen' as const }])).toEqual([
+      'als Hauptmann Moblit'
+    ]);
+    // aniSearch-Rohrollen und manuelle Credits liefern keine Rollen-Details.
+    expect(details({ ...aot, anisearchMappings: 1 }, 'Moblit', [ani(2, 'Attack on Titan', 'Moblit jung')])).toEqual([]);
+    expect(
+      details(aot, 'Moblit', [
+        { source: null, mappingId: null, mappingTitle: null, versionLabel: null, rawRole: 'Moblit (alt)' }
+      ])
+    ).toEqual([]);
+  });
+
+  it('adds the Synchronkartei version label only with at least two Synchronkartei mappings', () => {
+    expect(details(aot, 'Moblit', [sk('Moblit', 'TV')])).toEqual([]);
+    expect(
+      details({ ...aot, synchronkarteiMappings: 2 }, 'Moblit', [
+        sk('Moblit (2. Stimme)', 'TV'),
+        ani(3, 'Attack on Titan: Staffel 2'),
+        sk('Moblit', 'DVD', 2)
+      ])
+    ).toEqual(['Staffel 2', 'TV', 'DVD', '2. Stimme']);
+  });
+});
+
+describe('role details and notes in views (Attack on Titan recast)', () => {
+  /** Legt eine aniSearch-Zuordnung mit Seitentitel an und importiert deren Besetzung. */
+  async function importAnisearchTitled(db: Db, workId: number, n: number, title: string, credits: SourceCredit[]) {
+    const mappingId = await addMapping(db, workId, 'anisearch', `https://www.anisearch.de/anime/${n}`);
+    const adapter: SourceAdapter = {
+      id: 'anisearch',
+      kinds: ['film', 'serie'],
+      search: async () => [],
+      fetchWork: async () => ({ title, year: null, versionLabel: null, credits })
+    };
+    expect((await importMapping(db, { anisearch: adapter }, mappingId)).error).toBeNull();
+  }
+
+  /** Datenform wie in der echten DB: eine Synchronkartei-Seite mit „1./2. Stimme“, vier aniSearch-Staffeln. */
+  async function attackOnTitan(db: Db, collectionId: number | null = null) {
+    const work = await createWork(db, { type: 'serie', title: 'Attack on Titan', year: 2013 });
+    if (collectionId != null) await setWorkCollection(db, work, collectionId);
+    await importCast(
+      db,
+      work,
+      [skCredit('Moblit (1. Stimme)', 'Kohn', 1), skCredit('Moblit (2. Stimme)', 'Walenta', 2)],
+      null,
+      'https://www.synchronkartei.de/serie/aot'
+    );
+    await importAnisearchTitled(db, work, 1, 'Attack on Titan', [aniCredit('Moblit', 'Kohn', 1)]);
+    await importAnisearchTitled(db, work, 2, 'Attack on Titan: Staffel 2', [aniCredit('Moblit', 'Walenta', 2)]);
+    await importAnisearchTitled(db, work, 3, 'Attack on Titan: Staffel 3', [aniCredit('Moblit', 'Walenta', 2)]);
+    await importAnisearchTitled(db, work, 4, 'Attack on Titan: Staffel 3 (Teil 2)', [
+      aniCredit('Moblit', 'Walenta', 2)
+    ]);
+    await renameCharacter(db, await characterId(db, 'Moblit (1. Stimme)'), 'Moblit');
+    await renameCharacter(db, await characterId(db, 'Moblit (2. Stimme)'), 'Moblit');
+    return {
+      work,
+      moblit: await characterId(db, 'Moblit'),
+      kohn: await speakerId(db, 'Kohn'),
+      walenta: await speakerId(db, 'Walenta')
+    };
+  }
+
+  const KOHN = ['Staffel 1', '1. Stimme'];
+  const WALENTA = ['Staffel 2', 'Staffel 3', 'Staffel 3 (Teil 2)', '2. Stimme'];
+
+  it('work view rows carry details and the note', async () => {
+    const db = await createTestDb();
+    const aot = await attackOnTitan(db);
+    await setRoleNote(db, aot.work, aot.moblit, aot.walenta, 'ab Staffel 2');
+
+    const view = (await getWorkView(db, aot.work))!;
+    expect(view.rows.map((r) => [r.characterName, r.speakerName, r.details, r.note])).toEqual([
+      ['Moblit', 'Kohn', KOHN, null],
+      ['Moblit', 'Walenta', WALENTA, 'ab Staffel 2']
+    ]);
+  });
+
+  it('seasons of a role with one speaker show only on the speaker page', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Attack on Titan');
+    const aot = await attackOnTitan(db, col);
+    await importAnisearchTitled(db, aot.work, 5, 'Attack on Titan: Final Season', [aniCredit('Hannes', 'Solo', 9)]);
+
+    const row = (await getWorkView(db, aot.work))!.rows.find((r) => r.characterName === 'Hannes')!;
+    expect(row.details).toEqual([]);
+    const hannes = (await getCollectionView(db, col))!.characters.find((c) => c.name === 'Hannes')!;
+    expect(hannes.speakers[0].works[0].details).toEqual([]);
+    const solo = (await getSpeakerView(db, await speakerId(db, 'Solo')))!;
+    expect(solo.other.serie[0].works[0].details).toEqual(['Final Season']);
+  });
+
+  it('speaker view works carry details and the note', async () => {
+    const db = await createTestDb();
+    const aot = await attackOnTitan(db);
+    await setRoleNote(db, aot.work, aot.moblit, aot.walenta, 'ab Staffel 2');
+
+    const walenta = (await getSpeakerView(db, aot.walenta))!;
+    expect(walenta.other.serie.map((e) => [e.characterName, e.works])).toEqual([
+      [
+        'Moblit',
+        [
+          {
+            id: aot.work,
+            title: 'Attack on Titan',
+            year: 2013,
+            releaseDate: null,
+            type: 'serie',
+            details: WALENTA,
+            note: 'ab Staffel 2'
+          }
+        ]
+      ]
+    ]);
+    const kohn = (await getSpeakerView(db, aot.kohn))!;
+    expect(kohn.other.serie[0].works.map((w) => [w.details, w.note])).toEqual([[KOHN, null]]);
+
+    // Auch unter „Kenne ich“ und „Gesehen“.
+    await setKnown(db, aot.moblit, aot.kohn, true);
+    await setSeen(db, aot.work, true);
+    expect((await getSpeakerView(db, aot.kohn))!.known[0].works.map((w) => w.details)).toEqual([KOHN]);
+    expect((await getSpeakerView(db, aot.walenta))!.seen.serie[0].works.map((w) => w.note)).toEqual(['ab Staffel 2']);
+  });
+
+  it('a renamed role with a single speaker shows no raw-role detail', async () => {
+    const db = await createTestDb();
+    const work = await createWork(db, { type: 'film', title: 'Layton', year: 2009 });
+    await importCast(db, work, [skCredit('Hershel Layton', 'Mario Hassert', 1)]);
+    await renameCharacter(db, await characterId(db, 'Hershel Layton'), 'Professor Layton');
+
+    expect((await getWorkView(db, work))!.rows.map((r) => [r.characterName, r.details])).toEqual([
+      ['Professor Layton', []]
+    ]);
+    const speaker = (await getSpeakerView(db, await speakerId(db, 'Mario Hassert')))!;
+    expect(speaker.other.film[0].works.map((w) => w.details)).toEqual([[]]);
+  });
+
+  it('the note sits on the visible row when the pair also has a hidden row', async () => {
+    const db = await createTestDb();
+    const aot = await attackOnTitan(db);
+    await setRoleNote(db, aot.work, aot.moblit, aot.walenta, 'ab Staffel 2');
+    const [hide] = await db.select<{ id: number }>(
+      'SELECT id FROM credit WHERE speaker_id = ? AND raw_role = ? ORDER BY id LIMIT 1',
+      [aot.walenta, 'Moblit']
+    );
+    await setCreditOverride(db, hide.id, { hidden: true });
+
+    const rows = (await getWorkView(db, aot.work))!.rows.filter((r) => r.speakerId === aot.walenta);
+    expect(rows.map((r) => [r.hidden, r.note])).toEqual([
+      [false, 'ab Staffel 2'],
+      [true, null]
+    ]);
+  });
+
+  it('collection view speakers carry details and the note per work', async () => {
+    const db = await createTestDb();
+    const col = await createCollection(db, 'Attack on Titan');
+    const aot = await attackOnTitan(db, col);
+    await setRoleNote(db, aot.work, aot.moblit, aot.kohn, 'Staffel 1');
+
+    const view = (await getCollectionView(db, col))!;
+    const moblit = view.characters.find((c) => c.name === 'Moblit')!;
+    expect(moblit.speakers.map((sp) => [sp.name, sp.works.map((w) => [w.title, w.details, w.note])])).toEqual([
+      ['Kohn', [['Attack on Titan', KOHN, 'Staffel 1']]],
+      ['Walenta', [['Attack on Titan', WALENTA, null]]]
+    ]);
   });
 });

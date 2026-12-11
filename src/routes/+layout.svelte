@@ -1,12 +1,51 @@
 <script lang="ts">
   import '../app.css';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
+  import { countSuggestions } from '$lib/domain/suggestions';
+  import { getServices } from '$lib/services';
   import type { Snippet } from 'svelte';
 
   let { children }: { children: Snippet } = $props();
 
   let headerQuery = $state('');
+  let suggestionCount = $state(0);
+  let countSeq = 0;
+
+  async function refreshSuggestionCount() {
+    const seq = ++countSeq;
+    try {
+      const { db } = await getServices();
+      const n = await countSuggestions(db);
+      if (seq === countSeq) {
+        suggestionCount = n;
+      }
+    } catch {
+      if (seq === countSeq) {
+        suggestionCount = 0;
+      }
+    }
+  }
+
+  // Nur bei Seitenwechsel neu zählen (nicht bei ?q=-Änderungen der Suche); die Vorschlagsseite meldet selbst.
+  afterNavigate(({ from, to }) => {
+    if (to?.url.pathname === '/vorschlaege') return;
+    if (from && from.url.pathname === to?.url.pathname) return;
+    void refreshSuggestionCount();
+  });
+
+  $effect(() => {
+    const onCount = (event: Event) => {
+      if (event instanceof CustomEvent && typeof event.detail === 'number') {
+        countSeq++;
+        suggestionCount = event.detail;
+      }
+    };
+    window.addEventListener('synchroninfo:suggestions-count', onCount);
+    return () => {
+      window.removeEventListener('synchroninfo:suggestions-count', onCount);
+    };
+  });
 
   $effect(() => {
     if (page.url.pathname === '/') {
@@ -42,6 +81,18 @@
         aria-current={page.url.pathname.startsWith('/hinzufuegen') ? 'page' : undefined}
       >
         Hinzufügen
+      </a>
+      <a
+        href="/vorschlaege"
+        class="nav-suggestions"
+        aria-current={page.url.pathname.startsWith('/vorschlaege') ? 'page' : undefined}
+      >
+        Vorschläge{#if suggestionCount > 0}<span
+            class="nav-badge num"
+            aria-label={suggestionCount === 1
+              ? '1 offener Vorschlag'
+              : `${suggestionCount} offene Vorschläge`}>{suggestionCount}</span
+          >{/if}
       </a>
       <a
         href="/einstellungen"
@@ -118,6 +169,26 @@
     white-space: nowrap;
   }
 
+  .main-nav a.nav-suggestions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .nav-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    padding: 0.05rem 0.35rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    line-height: 1.2;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
   .main-nav a:hover {
     color: var(--accent);
     text-decoration: none;
@@ -126,5 +197,10 @@
   .main-nav a[aria-current='page'] {
     color: var(--accent);
     border-bottom-color: var(--accent);
+  }
+
+  .main-nav a[aria-current='page'] .nav-badge {
+    background: var(--accent);
+    color: var(--accent-contrast);
   }
 </style>

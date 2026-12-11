@@ -12,6 +12,29 @@ interface MemberRow {
   release_date: string | null;
 }
 
+function toHit(r: MemberRow): MetaHit {
+  return {
+    provider: 'tvdb',
+    externalId: r.external_id,
+    kind: r.kind,
+    title: r.title,
+    originalTitle: r.original_title,
+    year: r.year == null ? null : Number(r.year),
+    imageUrl: r.image_url,
+    releaseDate: r.release_date
+  };
+}
+
+/** Zwischengespeicherter Treffer aus irgendeiner geholten TVDB-Liste, sonst null. */
+export async function getCachedHit(db: Db, kind: MetaHit['kind'], externalId: string): Promise<MetaHit | null> {
+  const rows = await db.select<MemberRow>(
+    `SELECT list_id, kind, external_id, title, original_title, year, image_url, release_date
+     FROM tvdb_list_member WHERE kind = ? AND external_id = ? LIMIT 1`,
+    [kind, externalId]
+  );
+  return rows.length > 0 ? toHit(rows[0]) : null;
+}
+
 // Film- und Serien-ids sind getrennte id-Räume.
 function keyOf(m: { kind: string; externalId: string }): string {
   return `${m.kind}:${m.externalId}`;
@@ -69,16 +92,7 @@ export async function getCachedMissing(
       [listId]
     );
     collectMissing(
-      rows.map((r) => ({
-        provider: 'tvdb',
-        externalId: r.external_id,
-        kind: r.kind,
-        title: r.title,
-        originalTitle: r.original_title,
-        year: r.year == null ? null : Number(r.year),
-        imageUrl: r.image_url,
-        releaseDate: r.release_date
-      })),
+      rows.map(toHit),
       local,
       seen,
       items

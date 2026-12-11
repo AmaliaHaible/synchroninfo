@@ -10,6 +10,7 @@
     type AddChoice,
     type AddPlan
   } from '$lib/domain/matching';
+  import { getCachedHit } from '$lib/domain/listcache';
   import { listCollections } from '$lib/domain/queries';
   import { createWork, setWorkCollection } from '$lib/domain/works';
   import { errorMessage } from '$lib/errors';
@@ -59,6 +60,8 @@
   // Query-Parameter (z. B. von Kollektionsseite „Noch nicht importiert“)
   let highlightTarget = $state<HighlightTarget | null>(null);
   let preselectedCollectionId = $state<number | null>(null);
+  // Dialog kam direkt aus einer Kollektion: Schließen führt dorthin zurück.
+  let openedFromLink = $state(false);
 
   // Lokale Kollektionen (für Vorauswahl und manuelles Anlegen)
   let localCollections = $state<{ id: number; name: string }[]>([]);
@@ -208,6 +211,7 @@
     const titleParam = params.get('titel')?.trim() ?? '';
 
     highlightTarget = target;
+    openedFromLink = false;
     preselectedCollectionId = colId;
 
     if (colId != null) {
@@ -218,11 +222,44 @@
     }
     if (titleParam) {
       searchQuery = titleParam;
-      void runTvdbSearch(titleParam);
     }
+    if (target) void openTarget(target, titleParam);
+    else if (titleParam) void runTvdbSearch(titleParam);
   });
 
   let searchSeq = 0;
+
+  /** Öffnet den Dialog direkt für den verlinkten TVDB-Eintrag; nur wenn er nicht ladbar ist, wird gesucht. */
+  async function openTarget(target: HighlightTarget, title: string) {
+    const seq = ++searchSeq;
+    searching = true;
+    searchError = null;
+    missingApiKey = false;
+    let hit: MetaHit | null = null;
+    try {
+      const { db, tvdb } = await getServices();
+      hit =
+        (await getCachedHit(db, target.kind, target.externalId)) ??
+        (await tvdb.details(target.kind, target.externalId));
+    } catch (e) {
+      if (seq !== searchSeq) return;
+      if (e instanceof MissingApiKeyError) missingApiKey = true;
+      else searchError = errorMessage(e);
+      searching = false;
+      return;
+    }
+    if (seq !== searchSeq) return;
+    searching = false;
+    if (hit) {
+      openedFromLink = true;
+      void selectHit(hit);
+    } else if (title) {
+      void runTvdbSearch(title);
+    } else {
+      searchError = 'Der TVDB-Eintrag wurde nicht gefunden.';
+    }
+  }
+
   async function runTvdbSearch(rawQuery: string) {
     const q = rawQuery.trim();
     if (!q) return;
@@ -474,6 +511,10 @@
     anisearchUrlError = null;
     anisearchUrlChecking = false;
     anisearchOpenError = null;
+    if (openedFromLink) {
+      openedFromLink = false;
+      history.back();
+    }
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
@@ -717,7 +758,8 @@
         const { db, adapters } = await getServices();
         return commitAdd(db, adapters, hitToCommit, { mappings, collection, seen: seenChoice });
       });
-      await goto(`/werk/${workId}`);
+      // Aus einer Kollektion geöffnet: „Zurück“ führt zur Kollektion, nicht erneut in den Dialog.
+      await goto(`/werk/${workId}`, { replaceState: openedFromLink });
     } catch (e) {
       if (e instanceof WorkExistsError) {
         existingWorkId = e.workId;

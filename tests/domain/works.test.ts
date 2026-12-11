@@ -14,19 +14,22 @@ import {
   findCollectionByRef,
   mergeSpeakers,
   removeMapping,
+  removeRenameRule,
   renameCharacter,
   renameCollection,
   setCreditOverride,
   setKnown,
   setMyVersion,
   setReleaseDate,
+  setRoleNote,
   setRowHidden,
   setRowMain,
+  setRowSpeaker,
   setSeen,
   setWorkCollection,
   splitSpeakerRef
 } from '$lib/domain/works';
-import { getWorkView } from '$lib/domain/queries';
+import { getWorkView, listMergedNames } from '$lib/domain/queries';
 import { createTestDb } from '../helpers/test-db';
 
 function credit(roleName: string, speakerName: string, n: number, isMain: boolean | null = null): SourceCredit {
@@ -559,6 +562,10 @@ describe('speakers', () => {
     expect((await credits(db, b))[0].speaker_id).toBe(split);
     expect((await credits(db, a.workId))[0].speaker_id).toBe(original);
     expect(await db.select('SELECT speaker_id FROM known_role')).toEqual([{ speaker_id: original }]);
+    // Das getrennte Paar wird nicht gleich wieder als Dublette vorgeschlagen.
+    expect(await db.select('SELECT kind, key FROM dismissed_suggestion')).toEqual([
+      { kind: 'speaker', key: `${Math.min(original, split)}-${Math.max(original, split)}` }
+    ]);
 
     await refreshWork(db, all, a.workId);
     await refreshWork(db, all, b);
@@ -696,6 +703,98 @@ describe('row actions', () => {
     await importMapping(db, adapters, ani);
     expect(await db.select('SELECT source FROM credit_override')).toEqual([{ source: 'synchronkartei' }]);
     expect((await getWorkView(db, workId))!.rows.map((r) => r.isMain)).toEqual([true]);
+  });
+});
+
+describe('setRowSpeaker', () => {
+  async function mergedWork() {
+    const db = await createTestDb();
+    const adapters = twoSourceAdapters({
+      [URL1]: page([credit('Ernest', 'Alexander Merbeth', 1), credit('Flora', 'Gabrielle Pietermann', 2)]),
+      [ANI_URL]: page([aniCredit('Ernest', 'Alexander MERBETH', 1), aniCredit('Flora', 'Gabrielle Pietermann', 2)])
+    });
+    const { workId } = await workWithImport(db, 'Anime', URL1, adapters);
+    const ani = await addMapping(db, workId, 'anisearch', ANI_URL);
+    expect((await importMapping(db, adapters, ani)).error).toBeNull();
+    return { db, adapters, workId };
+  }
+  const rowOf = async (db: Db, workId: number, role: string) =>
+    (await getWorkView(db, workId))!.rows.find((r) => r.characterName === role)!;
+
+  it('corrects a merged row to an existing speaker and survives refresh', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    const target = await speakerId(db, 'Gabrielle Pietermann');
+    let row = await rowOf(db, workId, 'Ernest');
+    expect(row.correctedFrom).toBeNull();
+    await setRowSpeaker(db, row.creditIds, { id: target });
+
+    // Ein Override je Rohtupel (Quelle), nicht je Credit.
+    expect(await db.select('SELECT source, speaker_id FROM credit_override ORDER BY source')).toEqual([
+      { source: 'anisearch', speaker_id: target },
+      { source: 'synchronkartei', speaker_id: target }
+    ]);
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row).toMatchObject({ speakerId: target, speakerName: 'Gabrielle Pietermann', correctedFrom: 'Alexander Merbeth' });
+    expect(row.sources).toEqual(['synchronkartei', 'anisearch']);
+
+    await refreshWork(db, adapters, workId);
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row).toMatchObject({ speakerId: target, speakerName: 'Gabrielle Pietermann', correctedFrom: 'Alexander Merbeth' });
+    // Die Flora-Zeile bleibt unkorrigiert.
+    expect((await rowOf(db, workId, 'Flora')).correctedFrom).toBeNull();
+  });
+
+  it('{name} creates or reuses a speaker', async () => {
+    const { db, workId } = await mergedWork();
+    let row = await rowOf(db, workId, 'Ernest');
+    await setRowSpeaker(db, row.creditIds, { name: '  Neuer Name ' });
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row.speakerName).toBe('Neuer Name');
+    expect(row.correctedFrom).toBe('Alexander Merbeth');
+    // Der ursprüngliche Sprecher hängt nirgends mehr und wird aufgeräumt; der neue bleibt (Override-Referenz).
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Alexander Merbeth'])).toEqual([]);
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Neuer Name'])).toHaveLength(1);
+
+    // Wiederverwendung eines vorhandenen Sprechers über den Namen.
+    const flora = await rowOf(db, workId, 'Flora');
+    await setRowSpeaker(db, flora.creditIds, { name: 'neuer name' });
+    expect((await rowOf(db, workId, 'Flora')).speakerName).toBe('Neuer Name');
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Neuer Name'])).toHaveLength(1);
+  });
+
+  it('null restores the source speaker', async () => {
+    const { db, adapters, workId } = await mergedWork();
+    let row = await rowOf(db, workId, 'Ernest');
+    await setRowSpeaker(db, row.creditIds, { name: 'Neuer Name' });
+    row = await rowOf(db, workId, 'Ernest');
+    await setRowSpeaker(db, row.creditIds, null);
+    row = await rowOf(db, workId, 'Ernest');
+    expect(row).toMatchObject({ speakerName: 'Alexander Merbeth', correctedFrom: null });
+    expect(await db.select('SELECT id FROM credit_override')).toEqual([]);
+    expect(await db.select('SELECT id FROM speaker WHERE name = ?', ['Neuer Name'])).toEqual([]);
+    await refreshWork(db, adapters, workId);
+    expect((await rowOf(db, workId, 'Ernest')).speakerName).toBe('Alexander Merbeth');
+  });
+
+  it('blank name throws without writes', async () => {
+    const { db, workId } = await mergedWork();
+    const row = await rowOf(db, workId, 'Ernest');
+    const before = await db.select('SELECT id FROM speaker ORDER BY id');
+    await expect(setRowSpeaker(db, row.creditIds, { name: '   ' })).rejects.toThrow();
+    expect(await db.select('SELECT id FROM credit_override')).toEqual([]);
+    expect(await db.select('SELECT id FROM speaker ORDER BY id')).toEqual(before);
+    expect((await rowOf(db, workId, 'Ernest')).speakerName).toBe('Alexander Merbeth');
+  });
+
+  it('updates manual credits directly', async () => {
+    const { db, workId } = await mergedWork();
+    await addManualCredit(db, workId, 'Ernest', 'Alexander Merbeth', false);
+    const row = await rowOf(db, workId, 'Ernest');
+    expect(row.manualCreditId).not.toBeNull();
+    await setRowSpeaker(db, row.creditIds, { name: 'Neuer Name' });
+    const view = (await getWorkView(db, workId))!;
+    expect(view.rows.filter((r) => r.characterName === 'Ernest').map((r) => r.speakerName)).toEqual(['Neuer Name']);
+    expect(view.credits.filter((c) => c.manual).map((c) => c.speakerName)).toEqual(['Neuer Name']);
   });
 });
 
@@ -882,5 +981,324 @@ describe('addMappingChecked', () => {
     const dup = await addMappingChecked(db, adapters, film, `${URL1}/`);
     expect(dup).toHaveProperty('error');
     expect(await db.select('SELECT id FROM source_mapping')).toHaveLength(3);
+  });
+});
+
+describe('role notes', () => {
+  interface NoteRow {
+    work_id: number;
+    character_id: number;
+    speaker_id: number;
+    note: string;
+  }
+
+  async function notes(db: Db): Promise<NoteRow[]> {
+    return db.select<NoteRow>(
+      'SELECT work_id, character_id, speaker_id, note FROM role_note ORDER BY work_id, character_id, speaker_id'
+    );
+  }
+
+  /** Zweiter Credit desselben Sprechers (gleiche Quell-URL wie Credit n). */
+  function sameSpeaker(roleName: string, speakerName: string, n: number, position: number): SourceCredit {
+    return { ...credit(roleName, speakerName, n), position };
+  }
+
+  it('setRoleNote trims, overwrites and deletes on empty or null', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({ [URL1]: page([credit('Moblit', 'Kohn', 1)]) });
+    const { workId } = await workWithImport(db, 'Attack on Titan', URL1, adapters);
+    const [c] = await credits(db, workId);
+    const key = { work_id: workId, character_id: c.character_id, speaker_id: c.speaker_id };
+
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, '  Staffel 1–4  ');
+    expect(await notes(db)).toEqual([{ ...key, note: 'Staffel 1–4' }]);
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, 'ab Folge 20');
+    expect(await notes(db)).toEqual([{ ...key, note: 'ab Folge 20' }]);
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, '   ');
+    expect(await notes(db)).toEqual([]);
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, 'x');
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, null);
+    expect(await notes(db)).toEqual([]);
+  });
+
+  it('note survives refreshWork', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({ [URL1]: page([credit('Moblit', 'Kohn', 1)]) });
+    const { workId } = await workWithImport(db, 'Attack on Titan', URL1, adapters);
+    const [c] = await credits(db, workId);
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, 'Staffel 1');
+
+    await refreshWork(db, adapters, workId);
+
+    const [again] = await credits(db, workId);
+    expect(await notes(db)).toEqual([
+      { work_id: workId, character_id: again.character_id, speaker_id: again.speaker_id, note: 'Staffel 1' }
+    ]);
+  });
+
+  it('note follows the work into a collection and back out', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Tony Stark', 'Tobias Meister', 1)]),
+      [URL2]: page([credit('Tony Stark', 'Tobias Meister', 1)])
+    });
+    const a = await workWithImport(db, 'Iron Man', URL1, adapters);
+    const b = await workWithImport(db, 'Iron Man 2', URL2, adapters);
+    const s = await speakerId(db, 'Tobias Meister');
+    const [ca] = await credits(db, a.workId);
+    const [cb] = await credits(db, b.workId);
+    await setRoleNote(db, a.workId, ca.character_id, s, 'Notiz A');
+    await setRoleNote(db, b.workId, cb.character_id, s, 'Notiz B');
+
+    const col = await createCollection(db, 'MCU');
+    await setWorkCollection(db, a.workId, col);
+    await setWorkCollection(db, b.workId, col);
+    const shared = (await characterId(db, `c:${col}`, 'Tony Stark'))!;
+    expect(await notes(db)).toEqual([
+      { work_id: a.workId, character_id: shared, speaker_id: s, note: 'Notiz A' },
+      { work_id: b.workId, character_id: shared, speaker_id: s, note: 'Notiz B' }
+    ]);
+
+    // Die Kollektionsrolle bleibt für A bestehen; B bekommt wieder eine eigene Rolle samt Notiz.
+    await setWorkCollection(db, b.workId, null);
+    const own = (await characterId(db, `w:${b.workId}`, 'Tony Stark'))!;
+    expect(await notes(db)).toEqual([
+      { work_id: a.workId, character_id: shared, speaker_id: s, note: 'Notiz A' },
+      { work_id: b.workId, character_id: own, speaker_id: s, note: 'Notiz B' }
+    ]);
+  });
+
+  it('note follows a rename merge; a conflicting note is appended', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([
+        credit('Moblit (1. Stimme)', 'Kohn', 1),
+        credit('Moblit (2. Stimme)', 'Walenta', 2),
+        sameSpeaker('Moblit', 'Walenta', 2, 3),
+        sameSpeaker('Moblit (2. Stimme)', 'Walenta', 2, 4)
+      ])
+    });
+    const { workId } = await workWithImport(db, 'Attack on Titan', URL1, adapters);
+    const kohn = await speakerId(db, 'Kohn');
+    const walenta = await speakerId(db, 'Walenta');
+    const first = (await characterId(db, `w:${workId}`, 'Moblit (1. Stimme)'))!;
+    const second = (await characterId(db, `w:${workId}`, 'Moblit (2. Stimme)'))!;
+    const moblit = (await characterId(db, `w:${workId}`, 'Moblit'))!;
+    await setRoleNote(db, workId, first, kohn, 'Staffel 1');
+    await setRoleNote(db, workId, moblit, walenta, 'ab Staffel 2');
+    await setRoleNote(db, workId, second, walenta, 'Staffel 3');
+
+    await renameCharacter(db, first, 'Moblit');
+    await renameCharacter(db, second, 'Moblit');
+
+    expect(await notes(db)).toEqual([
+      { work_id: workId, character_id: moblit, speaker_id: kohn, note: 'Staffel 1' },
+      { work_id: workId, character_id: moblit, speaker_id: walenta, note: 'ab Staffel 2 / Staffel 3' }
+    ]);
+  });
+
+  it('renameCharacter without credits moves its notes into the target', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({ [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1)]) });
+    const { workId, mappingId } = await workWithImport(db, 'Layton', URL1, adapters);
+    const [c] = await credits(db, workId);
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, 'Teil 1');
+    await removeMapping(db, mappingId);
+    await addManualCredit(db, workId, 'Professor Layton', 'Mario Hassert', false);
+    const professor = (await characterId(db, `w:${workId}`, 'Professor Layton'))!;
+
+    await renameCharacter(db, c.character_id, 'Professor Layton');
+
+    expect(await db.select('SELECT id FROM character')).toEqual([{ id: professor }]);
+    expect(await notes(db)).toEqual([
+      { work_id: workId, character_id: professor, speaker_id: c.speaker_id, note: 'Teil 1' }
+    ]);
+  });
+
+  it('mergeSpeakers repoints notes; on conflict keeps the existing note and appends the other', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([
+        credit('Harry Potter', 'Max Felder', 1),
+        credit('Harry Potter', 'Maximilian Felder', 2),
+        sameSpeaker('Ron Weasley', 'Maximilian Felder', 2, 3)
+      ])
+    });
+    const { workId } = await workWithImport(db, 'HP1', URL1, adapters);
+    const keep = await speakerId(db, 'Max Felder');
+    const merge = await speakerId(db, 'Maximilian Felder');
+    const harry = (await characterId(db, `w:${workId}`, 'Harry Potter'))!;
+    const ron = (await characterId(db, `w:${workId}`, 'Ron Weasley'))!;
+    await setRoleNote(db, workId, harry, keep, 'Teil 1');
+    await setRoleNote(db, workId, harry, merge, 'Teil 2');
+    await setRoleNote(db, workId, ron, merge, 'kurz');
+
+    await mergeSpeakers(db, keep, merge);
+
+    expect(await notes(db)).toEqual(
+      [
+        { work_id: workId, character_id: harry, speaker_id: keep, note: 'Teil 1 / Teil 2' },
+        { work_id: workId, character_id: ron, speaker_id: keep, note: 'kurz' }
+      ].sort((x, y) => x.character_id - y.character_id)
+    );
+  });
+
+  it('cleanupOrphans keeps a character and speaker referenced only by a note', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({ [URL1]: page([credit('Moblit', 'Kohn', 1)]) });
+    const { workId, mappingId } = await workWithImport(db, 'Attack on Titan', URL1, adapters);
+    const [c] = await credits(db, workId);
+    await setRoleNote(db, workId, c.character_id, c.speaker_id, 'Staffel 1');
+
+    await removeMapping(db, mappingId);
+
+    expect(await db.select('SELECT id FROM character')).toEqual([{ id: c.character_id }]);
+    expect(await db.select('SELECT id FROM speaker')).toEqual([{ id: c.speaker_id }]);
+    expect(await notes(db)).toHaveLength(1);
+  });
+
+  it("deleteWork removes only that work's notes", async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({
+      [URL1]: page([credit('Tony Stark', 'Tobias Meister', 1)]),
+      [URL2]: page([credit('Tony Stark', 'Tobias Meister', 1)])
+    });
+    const col = await createCollection(db, 'MCU');
+    const a = await createWork(db, { type: 'film', title: 'Iron Man' });
+    const b = await createWork(db, { type: 'film', title: 'Iron Man 2' });
+    await setWorkCollection(db, a, col);
+    await setWorkCollection(db, b, col);
+    await importMapping(db, adapters, await addMapping(db, a, 'synchronkartei', URL1));
+    await importMapping(db, adapters, await addMapping(db, b, 'synchronkartei', URL2));
+    const ch = (await characterId(db, `c:${col}`, 'Tony Stark'))!;
+    const s = await speakerId(db, 'Tobias Meister');
+    await setRoleNote(db, a, ch, s, 'Notiz A');
+    await setRoleNote(db, b, ch, s, 'Notiz B');
+
+    await deleteWork(db, a);
+    expect(await notes(db)).toEqual([{ work_id: b, character_id: ch, speaker_id: s, note: 'Notiz B' }]);
+
+    await deleteWork(db, b);
+    expect(await notes(db)).toEqual([]);
+    expect(await db.select('SELECT id FROM speaker')).toEqual([]);
+  });
+});
+
+describe('undo a merge', () => {
+  const notes = (db: Db) =>
+    db.select<{ work_id: number; character_id: number; speaker_id: number; note: string }>(
+      'SELECT work_id, character_id, speaker_id, note FROM role_note ORDER BY work_id, character_id, speaker_id'
+    );
+
+  async function mergedMoblit(db: Db) {
+    const adapters = fakeAdapter({
+      [URL1]: page([
+        credit('Moblit (1. Stimme)', 'Sprecher Eins', 1),
+        credit('Moblit (2. Stimme)', 'Sprecher Zwei', 2),
+        credit('Hanji', 'Sprecher Drei', 3)
+      ])
+    });
+    const { workId } = await workWithImport(db, 'Attack', URL1, adapters);
+    await renameCharacter(db, (await characterId(db, `w:${workId}`, 'Moblit (1. Stimme)'))!, 'Moblit');
+    await renameCharacter(db, (await characterId(db, `w:${workId}`, 'Moblit (2. Stimme)'))!, 'Moblit');
+    return { workId, moblit: (await characterId(db, `w:${workId}`, 'Moblit'))! };
+  }
+
+  it('listMergedNames lists the rules pointing at the role and nothing unrelated', async () => {
+    const db = await createTestDb();
+    const { workId, moblit } = await mergedMoblit(db);
+    // Schreibweisen-Regel (gleiche Norm) und fremde Regel dürfen nicht auftauchen
+    await renameCharacter(db, moblit, 'MOBLIT');
+    await renameCharacter(db, (await characterId(db, `w:${workId}`, 'Hanji'))!, 'Hanji Zoe');
+
+    const merged = await listMergedNames(db, (await characterId(db, `w:${workId}`, 'MOBLIT'))!);
+    expect(merged.map((m) => m.fromName)).toEqual(['Moblit (1. Stimme)', 'Moblit (2. Stimme)']);
+    const rules = await db.select<{ id: number; from_norm: string }>('SELECT id, from_norm FROM rename_rule');
+    expect(merged.map((m) => m.ruleId).sort()).toEqual(
+      rules.filter((r) => r.from_norm.startsWith('moblit (')).map((r) => r.id).sort()
+    );
+    expect(await listMergedNames(db, (await characterId(db, `w:${workId}`, 'Hanji Zoe'))!)).toEqual([
+      { ruleId: expect.any(Number), fromName: 'Hanji' }
+    ]);
+  });
+
+  it('listMergedNames follows repointed rules and falls back to from_norm without credits', async () => {
+    const db = await createTestDb();
+    const { workId, moblit } = await mergedMoblit(db);
+    await renameCharacter(db, moblit, 'Moblit Berner');
+    const id = (await characterId(db, `w:${workId}`, 'Moblit Berner'))!;
+    expect((await listMergedNames(db, id)).map((m) => m.fromName)).toEqual([
+      'Moblit (1. Stimme)',
+      'Moblit (2. Stimme)'
+    ]);
+    // Regel ohne passenden Credit (z. B. Quelle liefert die Rolle nicht mehr)
+    await db.execute("INSERT INTO rename_rule (scope, from_norm, to_name) VALUES (?, 'moblit alt', 'Moblit Berner')", [
+      `w:${workId}`
+    ]);
+    expect((await listMergedNames(db, id)).map((m) => m.fromName)).toContain('moblit alt');
+    expect(await listMergedNames(db, 99999)).toEqual([]);
+  });
+
+  it('removeRenameRule splits the credits off, keeps known_role and moves the note with its speaker', async () => {
+    const db = await createTestDb();
+    const { workId, moblit } = await mergedMoblit(db);
+    const one = await speakerId(db, 'Sprecher Eins');
+    const two = await speakerId(db, 'Sprecher Zwei');
+    await setKnown(db, moblit, one, true);
+    await setKnown(db, moblit, two, true);
+    await setRoleNote(db, workId, moblit, two, 'ab Folge 20');
+
+    const rule = (await listMergedNames(db, moblit)).find((m) => m.fromName === 'Moblit (2. Stimme)')!;
+    await removeRenameRule(db, rule.ruleId);
+
+    expect((await credits(db, workId)).map((c) => [c.role, c.speaker])).toEqual([
+      ['Moblit', 'Sprecher Eins'],
+      ['Moblit (2. Stimme)', 'Sprecher Zwei'],
+      ['Hanji', 'Sprecher Drei']
+    ]);
+    const split = (await characterId(db, `w:${workId}`, 'Moblit (2. Stimme)'))!;
+    expect(await db.select('SELECT id FROM character WHERE scope = ? AND name = ?', [`w:${workId}`, 'Moblit'])).toEqual([
+      { id: moblit }
+    ]);
+    // known_role bleibt bei der Rolle, die den Namen behält
+    expect(
+      await db.select('SELECT character_id, speaker_id FROM known_role ORDER BY speaker_id')
+    ).toEqual([
+      { character_id: moblit, speaker_id: one },
+      { character_id: moblit, speaker_id: two }
+    ]);
+    // Notiz folgt dem Sprecher auf die abgetrennte Rolle
+    expect(await notes(db)).toEqual([{ work_id: workId, character_id: split, speaker_id: two, note: 'ab Folge 20' }]);
+    // die andere Regel bleibt, die entfernte ist weg
+    expect((await listMergedNames(db, moblit)).map((m) => m.fromName)).toEqual(['Moblit (1. Stimme)']);
+  });
+
+  it('removeRenameRule for a rule on a role that only has that source name restores the original role', async () => {
+    const db = await createTestDb();
+    const adapters = fakeAdapter({ [URL1]: page([credit('Hershel Layton', 'Mario Hassert', 1)]) });
+    const { workId } = await workWithImport(db, 'Layton', URL1, adapters);
+    const old = (await credits(db, workId))[0];
+    await renameCharacter(db, old.character_id, 'Professor Layton');
+    const prof = (await characterId(db, `w:${workId}`, 'Professor Layton'))!;
+    const s = await speakerId(db, 'Mario Hassert');
+    await setKnown(db, prof, s, true);
+
+    const [m] = await listMergedNames(db, prof);
+    await removeRenameRule(db, m.ruleId);
+
+    const back = (await characterId(db, `w:${workId}`, 'Hershel Layton'))!;
+    expect(await characterId(db, `w:${workId}`, 'Professor Layton')).toBeNull();
+    expect(await db.select('SELECT character_id, speaker_id FROM known_role')).toEqual([
+      { character_id: back, speaker_id: s }
+    ]);
+  });
+
+  it('removeRenameRule throws for an unknown rule and changes nothing', async () => {
+    const db = await createTestDb();
+    const { workId } = await mergedMoblit(db);
+    const before = await credits(db, workId);
+    await expect(removeRenameRule(db, 99999)).rejects.toThrow('99999');
+    expect(await credits(db, workId)).toEqual(before);
+    expect(await db.select('SELECT id FROM rename_rule')).toHaveLength(2);
   });
 });

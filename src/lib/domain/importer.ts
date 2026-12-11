@@ -270,10 +270,12 @@ async function inheritRowOverride(db: Db, creditId: number, source: SourceId): P
 export async function cleanupOrphans(db: Db): Promise<void> {
   await db.execute(
     `DELETE FROM character WHERE id NOT IN (SELECT character_id FROM credit)
-       AND id NOT IN (SELECT character_id FROM known_role)`
+       AND id NOT IN (SELECT character_id FROM known_role)
+       AND id NOT IN (SELECT character_id FROM role_note)`
   );
   const orphanSpeakers = `SELECT id FROM speaker WHERE id NOT IN (SELECT speaker_id FROM credit)
        AND id NOT IN (SELECT speaker_id FROM known_role)
+       AND id NOT IN (SELECT speaker_id FROM role_note)
        AND id NOT IN (SELECT speaker_id FROM credit_override WHERE speaker_id IS NOT NULL)`;
   // Erst die Verweise, dann den Sprecher: ein Abbruch hinterlässt höchstens einen Sprecher ohne Verweise.
   await db.execute(`DELETE FROM speaker_ref WHERE speaker_id IN (${orphanSpeakers})`);

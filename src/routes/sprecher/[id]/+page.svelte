@@ -203,6 +203,17 @@
       merging = false;
     }
   }
+  /** Formatiert Details und Notiz für einen Werkeintrag (ohne doppelte Fassung bei 1 Werk). */
+  function workDetailText(work: RoleEntry['works'][number], entry: RoleEntry): string | null {
+    const details =
+      entry.works.length === 1 && entry.versionLabels.length > 0
+        ? work.details.filter((d) => !entry.versionLabels.includes(d))
+        : work.details;
+    const parts: string[] = [];
+    if (details.length > 0) parts.push(details.join(' · '));
+    if (work.note != null) parts.push(`Notiz: ${work.note}`);
+    return parts.length > 0 ? parts.join(' — ') : null;
+  }
 </script>
 
 {#snippet roleTable(entries: RoleEntry[])}
@@ -217,6 +228,8 @@
     </thead>
     <tbody>
       {#each entries as entry (entry.characterId)}
+        {@const workItems = entry.works.map((w) => ({ work: w, detail: workDetailText(w, entry) }))}
+        {@const stackWorks = workItems.length > 1 && workItems.some((item) => item.detail != null)}
         <tr>
           <td class:main-role={entry.isMain}>{entry.characterName}</td>
           <td>
@@ -227,13 +240,22 @@
             {/if}
           </td>
           <td>
-            {#if entry.works.length > 0}
-              {#each entry.works as w, i (w.id)}
-                {#if i > 0}{', '}{/if}<a href={`/werk/${w.id}`}>{w.title}</a
-                >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
-              {/each}
-            {:else}
+            {#if workItems.length === 0}
               <span class="muted">–</span>
+            {:else if stackWorks}
+              <ul class="work-list">
+                {#each workItems as { work: w, detail } (w.id)}
+                  <li>
+                    <a href={`/werk/${w.id}`}>{w.title}</a
+                    >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}{#if detail != null}&nbsp;<span class="muted small">– {detail}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            {:else}
+              {#each workItems as { work: w, detail }, i (w.id)}
+                {#if i > 0}{', '}{/if}<a href={`/werk/${w.id}`}>{w.title}</a
+                >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}{#if detail != null}&nbsp;<span class="muted small">– {detail}</span>{/if}
+              {/each}
             {/if}
           </td>
           <td class="muted small">
@@ -628,6 +650,15 @@
 
   .main-role {
     font-weight: 700;
+  }
+
+  .work-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
   }
 
   .small {

@@ -5,11 +5,13 @@
   import {
     compareRelease,
     getCollectionView,
+    listMergedNames,
     searchAll,
     type CollectionView,
     type SearchHit
   } from '$lib/domain/queries';
   import {
+    removeRenameRule,
     renameCharacter,
     renameCollection,
     setKnown,
@@ -147,12 +149,17 @@
   let missingErrorPhase = $state<'fetch' | 'store'>('fetch');
   let missingApiKey = $state(false);
 
-  // Rollen: Umbenennen & „Kenne ich“
+  // Rollen: Umbenennen, Zusammenführungen aufheben & „Kenne ich“
   let renamingCharId = $state<number | null>(null);
   let renameCharValue = $state('');
   let renameCharPendingMerge = $state(false);
   let renameCharSaving = $state(false);
   let renameCharError = $state<string | null>(null);
+  let mergedNames = $state<{ ruleId: number; fromName: string }[]>([]);
+  let mergedNamesError = $state<string | null>(null);
+  let confirmUnmergeRule = $state<{ ruleId: number; fromName: string } | null>(null);
+  let unmergingRuleId = $state<number | null>(null);
+  let mergedNamesSeq = 0;
   let busyKnownKey = $state<string | null>(null);
   let roleSort = $state<RoleSort>(readSavedRoleSort());
   let collapsed = $state<Record<Collapsible, boolean>>(readSavedCollapsed());
@@ -315,6 +322,10 @@
     renameCharValue = '';
     renameCharPendingMerge = false;
     renameCharError = null;
+    mergedNamesSeq += 1;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
 
     if (id == null) {
       viewSeq++;
@@ -474,10 +485,7 @@
         await setWorkCollection(db, work.id, null);
       });
       if (renamingCharId != null) {
-        renamingCharId = null;
-        renameCharValue = '';
-        renameCharPendingMerge = false;
-        renameCharError = null;
+        resetRenameCharEditor();
       }
       await reloadCollection(id);
     } catch (e) {
@@ -505,26 +513,52 @@
     }
   }
 
-  // ---------- Rollen: Umbenennen & „Kenne ich“ ----------
+  // ---------- Rollen: Umbenennen, Zusammenführungen aufheben & „Kenne ich“ ----------
 
-  function startRenameChar(ch: CollectionCharacter) {
-    if (renameCharSaving) return;
-    renamingCharId = ch.id;
-    renameCharValue = ch.name;
-    renameCharPendingMerge = false;
-    renameCharError = null;
-  }
-
-  function cancelRenameChar() {
-    if (renameCharSaving) return;
+  function resetRenameCharEditor() {
+    mergedNamesSeq += 1;
     renamingCharId = null;
     renameCharValue = '';
     renameCharPendingMerge = false;
     renameCharError = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+  }
+
+  function startRenameChar(ch: CollectionCharacter) {
+    if (renameCharSaving || unmergingRuleId != null) return;
+    const seq = ++mergedNamesSeq;
+    renamingCharId = ch.id;
+    renameCharValue = ch.name;
+    renameCharPendingMerge = false;
+    renameCharError = null;
+    mergedNames = [];
+    mergedNamesError = null;
+    confirmUnmergeRule = null;
+
+    (async () => {
+      try {
+        const { db } = await getServices();
+        const list = await listMergedNames(db, ch.id);
+        if (seq === mergedNamesSeq) {
+          mergedNames = list;
+        }
+      } catch (e) {
+        if (seq === mergedNamesSeq) {
+          mergedNamesError = errorMessage(e);
+        }
+      }
+    })();
+  }
+
+  function cancelRenameChar() {
+    if (renameCharSaving || unmergingRuleId != null) return;
+    resetRenameCharEditor();
   }
 
   async function executeRenameChar(ch: CollectionCharacter, newName: string) {
-    if (collectionId == null || renameCharSaving) return;
+    if (collectionId == null || renameCharSaving || unmergingRuleId != null) return;
     const id = collectionId;
     renameCharError = null;
     actionError = null;
@@ -534,10 +568,8 @@
         const { db } = await getServices();
         await renameCharacter(db, ch.id, newName);
       });
-      renamingCharId = null;
-      renameCharValue = '';
-      renameCharPendingMerge = false;
       await reloadCollection(id);
+      resetRenameCharEditor();
     } catch (e) {
       renameCharError = errorMessage(e);
     } finally {
@@ -547,7 +579,7 @@
 
   async function onSubmitRenameChar(event: SubmitEvent, ch: CollectionCharacter) {
     event.preventDefault();
-    if (renameCharSaving) return;
+    if (renameCharSaving || unmergingRuleId != null) return;
     const trimmed = renameCharValue.trim();
     if (!trimmed) {
       renameCharError = 'Bitte einen Rollennamen eingeben.';
@@ -562,6 +594,34 @@
       return;
     }
     await executeRenameChar(ch, trimmed);
+  }
+
+  async function onRemoveRenameRule(item: { ruleId: number; fromName: string }) {
+    if (collectionId == null || unmergingRuleId != null || renameCharSaving) return;
+    const id = collectionId;
+    renameCharError = null;
+    actionError = null;
+    unmergingRuleId = item.ruleId;
+    try {
+      await serialize(async () => {
+        const { db } = await getServices();
+        await removeRenameRule(db, item.ruleId);
+      });
+      await reloadCollection(id);
+      resetRenameCharEditor();
+    } catch (e) {
+      renameCharError = errorMessage(e);
+    } finally {
+      unmergingRuleId = null;
+    }
+  }
+
+  /** Formatiert Details und Notiz für einen Werkeintrag in der Rollentabelle. */
+  function workDetailText(work: CharacterSpeaker['works'][number]): string | null {
+    const parts: string[] = [];
+    if (work.details.length > 0) parts.push(work.details.join(' · '));
+    if (work.note != null) parts.push(`Notiz: ${work.note}`);
+    return parts.length > 0 ? parts.join(' — ') : null;
   }
 
   async function onToggleKnown(ch: CollectionCharacter, sp: CharacterSpeaker) {
@@ -966,14 +1026,22 @@
             onkeydown={(e) => {
               if (e.key === 'Escape') cancelRenameChar();
             }}
-            disabled={renameCharSaving}
+            disabled={renameCharSaving || unmergingRuleId != null}
           />
           {#if renameMergeTarget && renameCharPendingMerge}
-            <button type="submit" class="sm primary" disabled={renameCharSaving}>
+            <button
+              type="submit"
+              class="sm primary"
+              disabled={renameCharSaving || unmergingRuleId != null}
+            >
               {renameCharSaving ? 'Führe zusammen …' : 'Wirklich zusammenführen'}
             </button>
           {:else}
-            <button type="submit" class="sm primary" disabled={renameCharSaving}>
+            <button
+              type="submit"
+              class="sm primary"
+              disabled={renameCharSaving || unmergingRuleId != null}
+            >
               {renameCharSaving ? 'Speichere …' : 'Speichern'}
             </button>
           {/if}
@@ -981,7 +1049,7 @@
             type="button"
             class="sm"
             onclick={cancelRenameChar}
-            disabled={renameCharSaving}
+            disabled={renameCharSaving || unmergingRuleId != null}
           >
             Abbrechen
           </button>
@@ -995,6 +1063,63 @@
         {/if}
         {#if renameCharError}
           <div class="inline-error small" role="alert">{renameCharError}</div>
+        {/if}
+        {#if mergedNamesError}
+          <div class="inline-error small" role="alert">
+            Zusammenführungen konnten nicht geladen werden: {mergedNamesError}
+          </div>
+        {:else if mergedNames.length > 0}
+          <div class="merged-section small">
+            <div class="merged-heading muted">Zusammenführung aufheben:</div>
+            <ul class="merged-list">
+              {#each mergedNames as item (item.ruleId)}
+                <li class="merged-item">
+                  <div class="merged-item-row">
+                    <span class="merged-name">„{item.fromName}“</span>
+                    {#if confirmUnmergeRule?.ruleId !== item.ruleId}
+                      <button
+                        type="button"
+                        class="sm"
+                        onclick={() => {
+                          confirmUnmergeRule = item;
+                          renameCharError = null;
+                        }}
+                        disabled={unmergingRuleId != null || renameCharSaving}
+                      >
+                        trennen
+                      </button>
+                    {/if}
+                  </div>
+                  {#if confirmUnmergeRule?.ruleId === item.ruleId}
+                    <div class="notice-box merged-confirm" role="alert">
+                      <p>
+                        „{item.fromName}“ wieder als eigene Rolle trennen? „Kenne ich“ bleibt bei der Rolle
+                        „{ch.name}“, die ihren Namen behält. Getrennt werden nur Einträge, die in der Quelle genau „{item.fromName}“ heißen.
+                      </p>
+                      <div class="row">
+                        <button
+                          type="button"
+                          class="sm danger"
+                          onclick={() => onRemoveRenameRule(item)}
+                          disabled={unmergingRuleId != null || renameCharSaving}
+                        >
+                          {unmergingRuleId === item.ruleId ? 'Trenne …' : 'Wirklich trennen'}
+                        </button>
+                        <button
+                          type="button"
+                          class="sm"
+                          onclick={() => (confirmUnmergeRule = null)}
+                          disabled={unmergingRuleId != null}
+                        >
+                          Abbrechen
+                        </button>
+                      </div>
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </div>
         {/if}
       {:else}
         <div class="role-cell">
@@ -1010,7 +1135,7 @@
             title="Rolle umbenennen"
             aria-label={`Rolle „${ch.name}“ umbenennen`}
             onclick={() => startRenameChar(ch)}
-            disabled={renameCharSaving}
+            disabled={renameCharSaving || unmergingRuleId != null}
           >
             <Icon name="pencil" size={13} />
           </button>
@@ -1039,12 +1164,23 @@
     {/snippet}
 
     {#snippet worksCell(sp: CharacterSpeaker)}
-      {#if sp.works.length === 0}
+      {@const workItems = sp.works.map((w) => ({ work: w, detail: workDetailText(w) }))}
+      {@const stackWorks = workItems.length > 1 && workItems.some((item) => item.detail != null)}
+      {#if workItems.length === 0}
         <span class="muted">–</span>
+      {:else if stackWorks}
+        <ul class="work-list">
+          {#each workItems as { work: w, detail } (w.id)}
+            <li>
+              <a href={`/werk/${w.id}`}>{w.title}</a
+              >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}{#if detail != null}&nbsp;<span class="muted small">– {detail}</span>{/if}
+            </li>
+          {/each}
+        </ul>
       {:else}
-        {#each sp.works as w, i (w.id)}
+        {#each workItems as { work: w, detail }, i (w.id)}
           {#if i > 0}{', '}{/if}<a href={`/werk/${w.id}`}>{w.title}</a
-          >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}
+          >{#if w.year != null}&nbsp;<span class="muted num">({w.year})</span>{/if}{#if detail != null}&nbsp;<span class="muted small">– {detail}</span>{/if}
         {/each}
       {/if}
     {/snippet}
@@ -1326,6 +1462,57 @@
   .merge-hint {
     margin: 0.4rem 0 0;
     padding: 0.45rem 0.65rem;
+  }
+
+  .merged-section {
+    margin-top: 0.4rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--border-subtle);
+    font-weight: 400;
+  }
+
+  .merged-heading {
+    margin-bottom: 0.25rem;
+  }
+
+  .merged-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .merged-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .merged-name {
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .merged-confirm {
+    margin-top: 0.25rem;
+    padding: 0.4rem 0.55rem;
+  }
+
+  .merged-confirm p {
+    margin: 0 0 0.35rem;
+  }
+
+  .work-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
   }
 
   button.icon-btn {

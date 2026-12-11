@@ -55,6 +55,50 @@ export async function resolveCharacter(db: Db, scope: Scope, rawRole: string): P
   return r.lastInsertId;
 }
 
+/**
+ * Hängt die Notiz zu (Werk, Rolle, Sprecher) auf eine andere Rolle bzw. einen anderen Sprecher um. Hat das Ziel
+ * schon eine Notiz, bleibt sie vorn und die umgehängte wird mit „ / “ angefügt. Erst schreiben, dann löschen
+ * (ein wiederholter Lauf fügt dieselbe Notiz nicht doppelt an).
+ */
+export async function moveRoleNote(
+  db: Db,
+  workId: number,
+  from: { characterId: number; speakerId: number },
+  to: { characterId: number; speakerId: number }
+): Promise<void> {
+  if (from.characterId === to.characterId && from.speakerId === to.speakerId) return;
+  const key = (k: { characterId: number; speakerId: number }) => [workId, k.characterId, k.speakerId];
+  const where = 'WHERE work_id = ? AND character_id = ? AND speaker_id = ?';
+  const source = await db.select<{ note: string }>(`SELECT note FROM role_note ${where}`, key(from));
+  if (source.length === 0) return;
+  const moved = source[0].note;
+  const target = await db.select<{ note: string }>(`SELECT note FROM role_note ${where}`, key(to));
+  if (target.length === 0) {
+    await db.execute('INSERT INTO role_note (work_id, character_id, speaker_id, note) VALUES (?, ?, ?, ?)', [
+      ...key(to),
+      moved
+    ]);
+  } else if (!` / ${target[0].note} / `.includes(` / ${moved} / `)) {
+    await db.execute(`UPDATE role_note SET note = ? ${where}`, [`${target[0].note} / ${moved}`, ...key(to)]);
+  }
+  await db.execute(`DELETE FROM role_note ${where}`, key(from));
+}
+
+/** Rolle mit den meisten Stimmen (bei Gleichstand die kleinste id). */
+function mostVoted(targets: number[]): number {
+  const votes = new Map<number, number>();
+  for (const t of targets) votes.set(t, (votes.get(t) ?? 0) + 1);
+  let best = -1;
+  let bestVotes = 0;
+  for (const [id, n] of votes) {
+    if (n > bestVotes || (n === bestVotes && id < best)) {
+      best = id;
+      bestVotes = n;
+    }
+  }
+  return best;
+}
+
 /** Werke, deren Credits zum Scope gehören. */
 async function worksInScope(db: Db, scope: Scope): Promise<number[]> {
   const id = Number(scope.slice(2));
@@ -68,6 +112,7 @@ async function worksInScope(db: Db, scope: Scope): Promise<number[]> {
  * Credits der Werke im Scope neu ihren Rollen zuordnen (z. B. nach neuer Umbenennungsregel oder
  * Kollektionswechsel). Rollen, die dadurch alle Credits verloren haben, geben known_role und Bild
  * an die Rolle ab, die die meisten ihrer früheren Credits übernommen hat, und werden gelöscht.
+ * Notizen folgen den Credits ihres (Werk, Sprecher), sonst der Zielrolle einer gelöschten Rolle.
  */
 export async function reassignScope(db: Db, scope: Scope): Promise<void> {
   const works = await worksInScope(db, scope);
@@ -75,8 +120,14 @@ export async function reassignScope(db: Db, scope: Scope): Promise<void> {
   const workFilter = works.length > 0 ? ` OR work_id IN (${workMarks})` : '';
 
   // Vorher-Zuordnung credit → alter Charakter, bevor umgehängt wird.
-  const before = await db.select<{ id: number; character_id: number; work_id: number; raw_role: string }>(
-    `SELECT id, character_id, work_id, raw_role FROM credit
+  const before = await db.select<{
+    id: number;
+    character_id: number;
+    work_id: number;
+    speaker_id: number;
+    raw_role: string;
+  }>(
+    `SELECT id, character_id, work_id, speaker_id, raw_role FROM credit
      WHERE character_id IN (SELECT id FROM character WHERE scope = ?)${workFilter}`,
     [scope, ...works]
   );
@@ -104,24 +155,44 @@ export async function reassignScope(db: Db, scope: Scope): Promise<void> {
     formerCredits.set(c.character_id, list);
   }
 
+  // Rollen ohne verbliebene Credits und ihre Zielrolle.
+  const dropped = new Map<number, number>();
   for (const [oldId, creditIds] of formerCredits) {
     const remaining = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM credit WHERE character_id = ?', [oldId]);
     if (Number(remaining[0].n) > 0) continue;
+    dropped.set(oldId, mostVoted(creditIds.map((id) => after.get(id)!)));
+  }
 
-    const votes = new Map<number, number>();
-    for (const creditId of creditIds) {
-      const target = after.get(creditId)!;
-      votes.set(target, (votes.get(target) ?? 0) + 1);
-    }
-    let targetId = -1;
-    let best = 0;
-    for (const [id, n] of votes) {
-      if (n > best || (n === best && id < targetId)) {
-        targetId = id;
-        best = n;
-      }
-    }
+  // Notizen, deren (Werk, Rolle, Sprecher) keine Credits mehr hat, ziehen dorthin, wohin diese Credits gingen.
+  const formerIds = [...formerCredits.keys()];
+  const notes =
+    formerIds.length === 0
+      ? []
+      : await db.select<{ work_id: number; character_id: number; speaker_id: number }>(
+          `SELECT work_id, character_id, speaker_id FROM role_note
+           WHERE character_id IN (${formerIds.map(() => '?').join(', ')})`,
+          formerIds
+        );
+  for (const n of notes) {
+    const left = await db.select<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM credit WHERE work_id = ? AND character_id = ? AND speaker_id = ?',
+      [n.work_id, n.character_id, n.speaker_id]
+    );
+    if (Number(left[0].n) > 0) continue;
+    const moved = before.filter(
+      (c) => c.character_id === n.character_id && c.work_id === n.work_id && c.speaker_id === n.speaker_id
+    );
+    const target = moved.length > 0 ? mostVoted(moved.map((c) => after.get(c.id)!)) : dropped.get(n.character_id);
+    if (target == null || target === n.character_id) continue;
+    await moveRoleNote(
+      db,
+      n.work_id,
+      { characterId: n.character_id, speakerId: n.speaker_id },
+      { characterId: target, speakerId: n.speaker_id }
+    );
+  }
 
+  for (const [oldId, targetId] of dropped) {
     // Erst kopieren, dann löschen: ein Abbruch verliert nichts.
     await db.execute(
       'INSERT OR IGNORE INTO known_role (character_id, speaker_id) SELECT ?, speaker_id FROM known_role WHERE character_id = ?',
